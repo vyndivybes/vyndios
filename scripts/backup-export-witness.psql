@@ -1,0 +1,21 @@
+\set ON_ERROR_STOP on
+-- psql -X -qAt: stdout is reserved for pg_dump's binary archive.
+-- Only aggregate metadata is written to the separate witness file.
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT pg_export_snapshot() AS snapshot_id \gset
+\setenv VYNDI_BACKUP_SNAPSHOT :snapshot_id
+\o /witness/source-manifest.txt
+SELECT count(*)::text || '|' ||
+       md5(string_agg(format('%I.%I',n.nspname,c.relname), E'\n' ORDER BY n.nspname,c.relname)) || '|' ||
+       (SELECT count(*)::text FROM vyndi_private.bi_dashboards)
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+WHERE c.relkind IN ('r','p')
+  AND n.nspname NOT IN ('pg_catalog','information_schema')
+  AND n.nspname NOT LIKE 'pg_toast%';
+\o
+\! pg_dump --no-password --dbname="$BACKUP_READ_URL" --snapshot="$VYNDI_BACKUP_SNAPSHOT" --format=custom --no-owner --no-acl
+\if :SHELL_ERROR
+  SELECT 1/0;
+\endif
+COMMIT;
