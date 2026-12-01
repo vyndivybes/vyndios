@@ -120,13 +120,13 @@ export async function scanWorkerBundle(repositoryRoot = process.cwd(), {requireM
       const targets=forwardingTargets(await readFile(file,'utf8'),file,scriptSet);
       if(targets && targets.every(target=>proven.has(target))) {
         proven.add(file);
-        forwardingCovered.push(relative(output,file).replaceAll('\\\\','/'));
+        forwardingCovered.push(relative(output,file).replaceAll('\\','/'));
         progress=true;
       } else remaining.push(file);
     }
     uncovered=remaining;
   }
-  uncovered=uncovered.map(file=>relative(output,file).replaceAll('\\\\','/'));
+  uncovered=uncovered.map(file=>relative(output,file).replaceAll('\\','/'));
   const verdict = matches.length ? 'PRESENT' : !scripts.length || invalidMaps.length || invalidProvenance.length || uncovered.length ? 'INCONCLUSIVE' : 'NOT_DETECTED_IN_COVERED_BUNDLE';
   return { verdict, jsCount: scripts.length, mapCount: maps.length, uncovered, invalidMaps, invalidProvenance, moduleCoveredCount:moduleCovered.length, forwardingCovered, matches };
 }
