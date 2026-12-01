@@ -37,6 +37,38 @@ test('current full schema + both unreleased A01 candidates, no business changes 
  assert.equal(fixtures.length,5);
  for(const name of fixtures)await apply('scripts/fixtures/a01-candidate/'+name);
  assert.deepEqual(await snapshot(),before,'candidate install must preserve every source row');
+ await t.test('migrated private shadow exposes aggregates only to a separately authenticated narrow login',async()=>{
+  const install=await readFile('scripts/a01-provision-shadow-reader.sql','utf8');
+  await db.query(install);
+  await db.query("CREATE ROLE a01_shadow_fixture_login LOGIN PASSWORD 'a01_shadow_fixture_only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT vyndi_a01_shadow_reader TO a01_shadow_fixture_login");
+  const loginUrl=new URL(dsn);
+  loginUrl.username='a01_shadow_fixture_login';loginUrl.password='a01_shadow_fixture_only';
+  const reader=new pg.Client({connectionString:loginUrl.toString(),connectionTimeoutMillis:3000,statement_timeout:7000});
+  await reader.connect();
+  try{
+   assert.equal((await reader.query('SELECT current_user AS actor')).rows[0].actor,'a01_shadow_fixture_login');
+   const observed=(await reader.query('SELECT * FROM vyndi_a01_shadow.source_observation')).rows[0];
+   assert.equal(observed.eligible_job_cards,4);
+   assert.equal(observed.status,'HOLD');
+   assert.equal(observed.read_only,true);
+   assert.equal(observed.tenant_identity_verified,false);
+   assert.equal(observed.source_completeness_verified,false);
+   assert.equal(observed.production_write_authorized,false);
+   assert.match(observed.open_po_content_sha256,/^[a-f0-9]{64}$/);
+   assert.ok(!JSON.stringify(observed).includes('CAP-TEST-CARD'));
+   for(const table of tables){
+    await assert.rejects(reader.query('SELECT * FROM public.'+table),e=>e.code==='42501');
+   }
+   await assert.rejects(reader.query('SELECT * FROM public."user"'),e=>e.code==='42501');
+   await assert.rejects(reader.query('UPDATE public.epr_production_job_cards SET updated_by=updated_by'),e=>e.code==='42501');
+   await assert.rejects(reader.query('SELECT * FROM vyndi_vaos_authority.source_revision'),e=>e.code==='42501');
+   await assert.rejects(reader.query('SET ROLE a01_test'),e=>e.code==='42501');
+   const perms=(await reader.query("SELECT rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user")).rows[0];
+   assert.ok(Object.values(perms).every(x=>x===false));
+   await db.query('REVOKE vyndi_a01_shadow_reader FROM a01_shadow_fixture_login');
+   await assert.rejects(reader.query('SELECT * FROM vyndi_a01_shadow.source_observation'),e=>e.code==='42501');
+  }finally{await reader.end();}
+ });
  const revision=async()=>Number((await db.query("SELECT revision FROM vyndi_vaos_authority.source_revision")).rows[0].revision);
  assert.equal(await revision(),0);
  const hooks=await db.query("SELECT tgrelid::regclass::text name,tgenabled FROM pg_trigger WHERE tgname='trg_vyndi_a01_source_revision' ORDER BY name");
