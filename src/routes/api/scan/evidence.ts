@@ -27,7 +27,7 @@ const DOCUMENT_TYPES = new Set([
   "photo",
   "other",
 ]);
-const SOURCE_KINDS = new Set(["document_scan", "camera_capture", "file_upload"]);
+const SOURCE_KINDS = new Set(["document_scan", "file_upload"]);
 const MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png"]);
 
 function json(body: unknown, status = 200) {

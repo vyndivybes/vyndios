@@ -151,6 +151,11 @@ jobs:
       - name: Universal scanner input
         run: npm run test:scanner
 
+      - name: VYNDI OS camera-denial browser qualification
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          node scripts/vyndi-camera-policy-browser.mjs
+
       - name: VAOS operational write authority
         run: npm run test:vaos-write-authority
 
