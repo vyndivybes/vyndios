@@ -36,3 +36,10 @@ test("dossier distinguishes measured isolated recovery from unaccepted RTO and R
   assert.match(dossier, /BYPASSRLS/);
   assert.match(dossier, /external files/);
 });
+
+// A short consumer can close the producer pipe under bash pipefail (SIGPIPE/141).
+test("scheduled backup version probe does not truncate rclone output through a pipe", async () => {
+  const backup = await readFile(new URL("../.github/workflows/google-drive-books-backup.yml", import.meta.url), "utf8");
+  assert.match(backup, /^\s*rclone version\s*$/m);
+  assert.doesNotMatch(backup, /rclone version\s*\|/);
+});
