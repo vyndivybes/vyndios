@@ -8,7 +8,12 @@ CREATE POLICY vyndi_isolated_restore_readback_select
   ON vyndi_private.bi_dashboards FOR SELECT TO vyndi_restore_readback USING (true);
 COMMIT;
 
+\if :{?expected_private_rows}
+\else
+\set expected_private_rows 1
+\endif
 SET ROLE vyndi_restore_readback;
+SELECT set_config('vyndi.restore_expected_private_rows', :'expected_private_rows', false);
 DO $$
 DECLARE row_count bigint;
 BEGIN
@@ -22,7 +27,7 @@ BEGIN
     RAISE EXCEPTION 'RESTORE_READBACK_UNRELATED_READ_PRIVILEGE_HOLD';
   END IF;
   SELECT COUNT(*) INTO row_count FROM vyndi_private.bi_dashboards;
-  IF row_count <> 1 THEN
+  IF row_count < 1 OR row_count <> current_setting('vyndi.restore_expected_private_rows')::bigint THEN
     RAISE EXCEPTION 'RESTORE_READBACK_PROTECTED_ROW_HOLD';
   END IF;
 END

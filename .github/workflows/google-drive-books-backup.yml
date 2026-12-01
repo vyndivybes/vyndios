@@ -79,9 +79,16 @@ jobs:
           backup_dir="$RUNNER_TEMP/vyndios-gdrive-backup"
           mkdir -m 0700 "$backup_dir"
           encrypted_file="$backup_dir/books.dump.age"
-          docker run --rm --network host -e BACKUP_READ_URL postgres:18-alpine \
-            sh -ec 'exec pg_dump --dbname="$BACKUP_READ_URL" --format=custom --no-owner --no-acl' \
+          docker run --rm --network host -e BACKUP_READ_URL \
+            --user "$(id -u):$(id -g)" \
+            -v "$backup_dir:/witness" \
+            -v "$GITHUB_WORKSPACE/scripts/backup-export-witness.psql:/export.psql:ro" \
+            postgres:18-alpine \
+            sh -ec 'exec psql -XqAt --no-password -v ON_ERROR_STOP=1 --dbname="$BACKUP_READ_URL" --file=/export.psql' \
             | age -r "$VYNDI_GOOGLE_BACKUP_AGE_RECIPIENT" -o "$encrypted_file"
+          source_witness="$(cat "$backup_dir/source-manifest.txt")"
+          [[ "$source_witness" =~ ^[1-9][0-9]*\|[0-9a-f]{32}\|[1-9][0-9]*$ ]]
+          echo "source_witness=$source_witness" >> "$GITHUB_OUTPUT"
           test -s "$encrypted_file"
           echo "file=$encrypted_file" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum "$encrypted_file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -90,6 +97,7 @@ jobs:
         env:
           ENCRYPTED_FILE: ${{ steps.export.outputs.file }}
           LOCAL_SHA256: ${{ steps.export.outputs.sha256 }}
+          SOURCE_WITNESS: ${{ steps.export.outputs.source_witness }}
           REMOTE_OBJECT: ${{ steps.export.outputs.object }}
         shell: bash
         run: |
@@ -104,11 +112,12 @@ jobs:
             echo "UTC date: $(date -u +%F)"
             echo "Backup key: $REMOTE_OBJECT"
             echo "Encrypted SHA-256: $LOCAL_SHA256"
+            echo "Restore source witness (table count|catalog digest|protected row count|ciphertext SHA-256): $SOURCE_WITNESS|$LOCAL_SHA256"
             echo "Scope: PostgreSQL books, edit-audit and database-stored vouchers; external files require separate coverage"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Erase transient encrypted archive
         if: always()
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP/vyndios-gdrive-backup/books.dump.age"
+          rm -f "$RUNNER_TEMP/vyndios-gdrive-backup/books.dump.age" "$RUNNER_TEMP/vyndios-gdrive-backup/source-manifest.txt"
           rmdir "$RUNNER_TEMP/vyndios-gdrive-backup" 2>/dev/null || true

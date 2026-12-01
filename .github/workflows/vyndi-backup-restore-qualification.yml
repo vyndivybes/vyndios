@@ -17,6 +17,11 @@ on:
         type: string
         required: true
         default: '2'
+      source_witness:
+        description: Exact source witness from successful backup run summary (required for new archives; leave empty only for approved historical archive)
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -39,6 +44,7 @@ jobs:
       BACKUP_DATE_IST: ${{ inputs.backup_date_ist }}
       BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
       BACKUP_ATTEMPT: ${{ inputs.backup_attempt }}
+      SOURCE_WITNESS: ${{ inputs.source_witness }}
     steps:
       - uses: actions/checkout@v4
       - name: Install decryption and read-only remote tools
@@ -59,10 +65,25 @@ jobs:
           test -n "$VYNDI_GOOGLE_BACKUP_AGE_RECIPIENT"
           test -n "$RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID"
           test -n "$RCLONE_CONFIG_GDRIVE_TOKEN"
+          # The witness must originate from the named successful backup job, not this restore.
+          # The legacy baseline is permitted only for its exact independently approved archive.
+          if [[ "$BACKUP_DATE_IST/$BACKUP_RUN_ID/$BACKUP_ATTEMPT" == '2026-11-19/44440922580/2' && -z "$SOURCE_WITNESS" ]]; then
+            expected_tables=248
+            expected_manifest='eb2ba0c89dd4209992a6080c222759ac'
+            expected_private_rows=1
+            expected_sha=""
+          else
+            [[ "$SOURCE_WITNESS" =~ ^([1-9][0-9]*)\|([0-9a-f]{32})\|([1-9][0-9]*)\|([0-9a-f]{64})$ ]]
+            expected_tables="${BASH_REMATCH[1]}"
+            expected_manifest="${BASH_REMATCH[2]}"
+            expected_private_rows="${BASH_REMATCH[3]}"
+            expected_sha="${BASH_REMATCH[4]}"
+          fi
           identity_file="$RUNNER_TEMP/vyndi-restore.agekey"
+          archive_file="$RUNNER_TEMP/vyndi-restore.dump.age"
           cid=""
           cleanup() {
-            rm -f "$identity_file"
+            rm -f "$identity_file" "$archive_file"
             if [[ -n "$cid" ]]; then docker stop "$cid" >/dev/null 2>&1 || true; fi
           }
           trap cleanup EXIT
@@ -82,14 +103,21 @@ jobs:
           # Measure the isolated data-recovery segment only; this is not whole-app RTO.
           restore_start_epoch="$(date +%s)"
           # No plaintext archive is written to disk or uploaded as a CI artifact.
-          rclone cat "$remote" | age --decrypt -i "$identity_file" | docker exec -i -u postgres "$cid" pg_restore --single-transaction --exit-on-error --no-owner --no-acl --dbname=vyndi_restore --format=custom
+          # Ciphertext only may be staged locally; verify the exact bytes before decrypting.
+          rclone cat "$remote" > "$archive_file"
+          if [[ -n "$expected_sha" ]]; then
+            test "$(sha256sum "$archive_file" | cut -d' ' -f1)" = "$expected_sha"
+          fi
+          age --decrypt -i "$identity_file" "$archive_file" | docker exec -i -u postgres "$cid" pg_restore --single-transaction --exit-on-error --no-owner --no-acl --dbname=vyndi_restore --format=custom
           manifest="$(docker exec -u postgres "$cid" psql --no-psqlrc --no-align --tuples-only --dbname=vyndi_restore --command="SELECT md5(string_agg(format('%I.%I',n.nspname,c.relname), E'\\n' ORDER BY n.nspname,c.relname)) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%';")"
-          test "$manifest" = 'eb2ba0c89dd4209992a6080c222759ac'
+          test "$manifest" = "$expected_manifest"
+          table_count="$(docker exec -u postgres "$cid" psql --no-psqlrc --no-align --tuples-only --dbname=vyndi_restore --command="SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%';")"
+          test "$table_count" = "$expected_tables"
           private_rows="$(docker exec -u postgres "$cid" psql --no-psqlrc --no-align --tuples-only --dbname=vyndi_restore --command='SELECT COUNT(*) FROM vyndi_private.bi_dashboards;')"
-          test "$private_rows" = '1'
+          test "$private_rows" = "$expected_private_rows"
           # Positive and negative readback by an independent least-privilege
           # identity in the disposable container. No production role is altered.
-          docker exec -i -u postgres "$cid" psql --no-psqlrc --set=ON_ERROR_STOP=1 --dbname=vyndi_restore < scripts/backup-restore-least-privilege.sql
+          docker exec -i -u postgres "$cid" psql --no-psqlrc --set=ON_ERROR_STOP=1 --set=expected_private_rows="$expected_private_rows" --dbname=vyndi_restore < scripts/backup-restore-least-privilege.sql
           measured_restore_seconds="$(($(date +%s) - restore_start_epoch))"
           {
             echo '## VYNDI isolated encrypted backup restore qualification PASS'
