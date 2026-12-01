@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
+import {assertProductionRouteReadiness} from "./production-route-readiness-policy.mjs";
 
 const baseUrl = (process.env.VYNDI_TEST_BASE_URL || "https://vyndios.vayushastr.workers.dev").replace(/\/$/, "");
 const email = process.env.VYNDI_TEST_EMAIL;
@@ -220,6 +221,27 @@ try {
   }
   assert.deepEqual(loginErrors, [], `Login emitted browser errors: ${loginErrors.join(" | ")}`);
 
+  if (process.env.VYNDI_TEST_EMPLOYEE_OBSERVATIONS === "1") {
+    const employees = ["planning", "commercial", "procurement", "inventory", "production", "engineering-quality", "finance", "people"];
+    const endpoint = new URL("/api/runtime/digital-employee-observation", baseUrl);
+    evidence.employeeObservations = [];
+    for (const employeeId of employees) {
+      endpoint.searchParams.set("employee", employeeId);
+      const response = await context.request.get(endpoint.toString(), { timeout: 30_000 });
+      assert.ok(response.ok(), `Employee ${employeeId} returned HTTP ${response.status()}`);
+      const observation = await response.json();
+      assert.equal(observation.employeeId, employeeId);
+      assert.equal(observation.executionEnabled, false);
+      if (expectedSha) assert.equal(observation.sourceSha, expectedSha);
+      assert.ok(["ADVISORY", "HOLD"].includes(observation.status), employeeId);
+      if (observation.status === "ADVISORY") assert.match(observation.fingerprint, /^[0-9a-f]{64}$/);
+      else assert.equal(observation.fingerprint, null);
+      assert.equal(Object.hasOwn(observation.source, "records"), false);
+      evidence.employeeObservations.push({ employeeId, status: observation.status });
+      console.log(`Employee observation ${employeeId}: ${observation.status}`);
+    }
+  }
+
   for (const route of selectedRoutes) {
     const page = await context.newPage();
     const pageErrors = [];
@@ -243,9 +265,51 @@ try {
       });
     }
     assert.ok(response?.ok(), `${route} returned HTTP ${response?.status() ?? "none"}`);
+    // Data-only SSR returns a safe public shell; await the authenticated
+    // Command UI before examining route evidence. This is a bounded positive
+    // readiness check, never a waiver for HTTP 5xx or missing business data.
+    await page.locator('[data-vyndi-full-view="command-system"]').waitFor({
+      state: "visible",
+      timeout: 30_000,
+    });
+    let readinessVerdict = "NOT_APPLICABLE";
+    if(route === "/command" && process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1"){
+      const sourceHold=page.locator('[data-command-source-readiness="source-scope-hold"]');
+      await sourceHold.waitFor({state:"visible",timeout:30_000});
+      assert.match(await sourceHold.innerText(),/VYNDI_INVENTORY_VENTURE_SCOPE_HOLD/,
+        "Founder dashboard must remain accessible while unqualified source lineage is held");
+      assert.equal(await page.getByText("No source order-linked shortage").count(),0,
+        "Unqualified inventory lineage must never present zero shortages as a fact");
+      readinessVerdict="VERIFIED_COMMAND_SOURCE_HOLD";
+    }
     if (cpuBoundClientRoutes.has(route)) {
-      // SSR placeholders are never accepted as real departmental audit proof.
-      await page.locator('[data-route-readiness="ready"]').waitFor({ state: "attached", timeout: 30_000 });
+      // The only accepted non-ready route is a precise inventory source HOLD.
+      const settled = page.locator('[data-route-readiness="ready"], [data-route-readiness="error"]');
+      await settled.first().waitFor({ state: "attached", timeout: 30_000 });
+      readinessVerdict = assertProductionRouteReadiness({
+        route,
+        state: await settled.first().getAttribute("data-route-readiness"),
+        visibleText: await settled.first().innerText(),
+        expectInventoryHold: process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1",
+      });
+    }
+    if (route === "/command/inventory-ledgers/components"
+        && process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1") {
+      const sourceHold = page.locator('[data-ledger-readiness="source-scope-hold"]');
+      await sourceHold.waitFor({ state: "attached", timeout: 30_000 });
+      assert.match(await sourceHold.innerText(), /VYNDI_INVENTORY_VENTURE_SCOPE_HOLD/,
+        "Ledger must show the exact audited source HOLD rather than fake stock or a generic error");
+      readinessVerdict = "VERIFIED_INVENTORY_SOURCE_HOLD";
+    }
+    if (route === "/command/procurement"
+        && process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1") {
+      const sourceHold=page.locator('[data-procurement-source-readiness="source-scope-hold"]');
+      await sourceHold.waitFor({state:"visible",timeout:30_000});
+      assert.match(await sourceHold.innerText(),/VYNDI_INVENTORY_VENTURE_SCOPE_HOLD/,
+        "Procurement may only load as an explicit source HOLD during cross-venture reconciliation");
+      assert.equal(await page.getByText("No active MSL warnings. Nothing is currently below minimum stock level.").count(),0,
+        "Procurement must not show unqualified zero inventory warning claims");
+      readinessVerdict="VERIFIED_PROCUREMENT_INVENTORY_HOLD";
     }
     if (route === "/command/ibpe-operating-workspace") {
       // Route SSR must be responsive and its separate authenticated ERP read
@@ -335,6 +399,7 @@ try {
     await page.screenshot({ path: screenshotPath, fullPage: true });
     evidence.routes.push({
       route,
+      readinessVerdict,
       finalUrl: page.url(),
       status: response?.status() ?? null,
       bodyLength: body.length,
