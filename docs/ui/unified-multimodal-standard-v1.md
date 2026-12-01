@@ -20,7 +20,7 @@ Status: proposed; implementation and qualification pending.
 ## Integration
 - SPARK: reuse existing audio, camera consent, device orchestration and native bridge.
 - VAOS: consolidate voice and multimodal controls without weakening founder authorization or operational governance.
-- VYNDI OS: integrate only supported assistant capabilities; preserve ERP/MES, tenancy, SSO and approval authority.
+- VYNDI OS: integrate supported text and local-only reviewed dictation; preserve ERP/MES, tenancy, SSO and approval authority. **Camera access is prohibited throughout VYNDI OS.** No browser or native camera requests, live preview, capture controls, background recording, or delegation to SPARK/VAOS to capture on behalf of VYNDI OS. Enforce `Permissions-Policy: camera=()` and reject new camera-capture evidence submissions; preserve historical evidence, manual input, USB/Bluetooth keyboard-wedge scanning and ordinary existing-file uploads. This product-specific prohibition overrides the generic camera provisions above.
 - VEDM: preserve controlled engineering baseline, revision identity, evidence and release gates. If the repository is document-only, apply the interaction standard at its authorized viewer/integration boundary rather than adding an unauthorized capture service.
 
 ## Acceptance gates
@@ -28,7 +28,7 @@ Status: proposed; implementation and qualification pending.
 2. RED/GREEN tests for mic/camera consent, permission denial, repeated activation, stale acquisition cancellation, stream release on stop/sign-out, and single capture ownership.
 3. Test text/voice continuity, interruption, attachment and camera provenance, provider failure and zero-cost quota exhaustion. Unsupported features remain absent or explicitly unavailable.
 4. Verify keyboard, screen reader labels, reduced motion and responsive layouts at 360/768/1440 CSS px; verify actual browser behavior with permission mocks and separately qualify physical hardware.
-5. Run native repository regression suite; no skipped security, authorization or engineering authority tests. No merge or deployment claims without evidence.
+5. For VYNDI OS, verify the camera denial response header, denied browser acquisition even if device permission was previously granted, absence of capture controls across the scanner and assistant, and rejection of camera-capture source kinds. Run native repository regression suite; no skipped security, authorization or engineering authority tests. No merge or deployment claims without evidence.
 6. Preserve explicit approval for controlled actions; no automatic data migrations or external communications. Retire duplicate routes only after feature parity and compatibility redirect checks.
 
 U01 is a design contract, not proof that multimodal capabilities exist or that any runtime implementation is complete.
