@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
+import {assertProductionRouteReadiness} from "./production-route-readiness-policy.mjs";
 
 const baseUrl = (process.env.VYNDI_TEST_BASE_URL || "http://127.0.0.1:8081").replace(/\/$/, "");
 const email = process.env.VYNDI_TEST_EMAIL;
@@ -15,6 +16,15 @@ const viewports = [
   { name: "mobile-390", width: 390, height: 844 },
 ];
 const routes = ["/command", "/command/intelligence", "/command/planning", "/command/engineering", "/command/scenarios", "/command/quality", "/command/procurement", "/command/risk", "/command/ibpe-operating-workspace/optimizer", "/command/ibpe-operating-workspace/release", "/command/sales", "/command/inventory", "/command/operations", "/command/financial-cockpit"];
+// A SPA URL transition can finish before the destination React tree mounts.
+// Only the new route's own heading-bearing terminal can prove readiness.
+// Do not accept a stale readiness marker from the previous workspace.
+const readinessHeadings = Object.freeze({
+  "/command/inventory": "Master Inventory",
+  "/command/risk": "Risk Register",
+  "/command/quality": "Quality & Product Compliance",
+});
+
 const evidenceRoot = resolve(process.env.VYNDI_UX_EVIDENCE_DIR || "artifacts/operator-ux-hardening");
 await mkdir(evidenceRoot, { recursive: true });
 
@@ -64,12 +74,12 @@ try {
     // The server-rendered form is visible before React installs onSubmit.
   // Cinematic readiness is set by a mounted effect; wait before entering credentials.
   await login.locator(".vy-login.is-cinematic").waitFor({ state: "visible", timeout: 30_000 });
-  await login.getByLabel(/Authorised Email/i).fill(email);
+  await login.getByLabel(/Email address/i).fill(email);
     await login.getByLabel(/^Password$/i).fill(password);
     // Better Auth can transiently return ?created=false while an existing session
     // is rotated/settled. Retry the normal credential flow once; never bypass auth.
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      await login.getByRole("button", { name: /Authorize · Enter Command/i }).click();
+      await login.getByRole("button", { name: /Sign in to VYNDI OS/i }).click();
       try {
         await login.waitForURL(/\/command(?:\/|$)/, { timeout: 45_000, waitUntil: "domcontentloaded" });
         break;
@@ -77,7 +87,7 @@ try {
         if (attempt < 2) {
           await login.goto(`${baseUrl}/login?returnTo=%2Fcommand`, { waitUntil: "domcontentloaded", timeout: 60_000 });
           await login.locator(".vy-login.is-cinematic").waitFor({ state: "visible", timeout: 30_000 });
-          await login.getByLabel(/Authorised Email/i).fill(email);
+          await login.getByLabel(/Email address/i).fill(email);
           await login.getByLabel(/^Password$/i).fill(password);
           continue;
         }
@@ -112,8 +122,44 @@ try {
 
       const startedAt = Date.now();
       await spaNavigate(page, route);
+      let readinessVerdict = "NOT_APPLICABLE";
+      const expectedOperationsHold = route === "/command/operations" &&
+        process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1";
+      if (expectedOperationsHold) {
+        // SPA URL updates before the new route finishes rendering; a prior
+        // Inventory HOLD may still be present. Require the target H1 and the
+        // actual Operations warning result before reading its terminal state.
+        await page.getByRole("heading", { name: "Operations", level: 1, exact: true }).waitFor({ state: "visible", timeout: 30_000 });
+        await page.locator('[data-route-readiness="error"]')
+          .filter({ hasText: "Inventory warnings unavailable: VYNDI_INVENTORY_VENTURE_SCOPE_HOLD:" })
+          .waitFor({ state: "visible", timeout: 30_000 });
+      }
       if (["/command/inventory", "/command/operations", "/command/risk", "/command/quality", "/command/financial-cockpit"].includes(route)) {
-        await page.locator('[data-route-readiness="ready"]').waitFor({ state: "attached", timeout: 30_000 });
+        // Preserve exact authoritative inventory source HOLD and fail closed
+        // for unrelated authentication, transport or application errors.
+        const targetHeading = readinessHeadings[route];
+        const terminal = expectedOperationsHold
+          ? page.locator('[data-route-readiness="error"]').filter({
+              hasText: "Inventory warnings unavailable: VYNDI_INVENTORY_VENTURE_SCOPE_HOLD:",
+            })
+          : route === "/command/financial-cockpit"
+            // Finance shows two legitimate headings, depending on whether
+            // an approved operating plan is available.
+            ? page.locator('section[data-route-readiness="ready"], section[data-route-readiness="error"]')
+                .filter({ has: page.getByRole("heading", { name: /^Consolidated Finance(?: Overview)?$/, level: 1 }) })
+            : targetHeading
+              // Inventory, Risk and Quality have unique H1 markers in their
+              // own terminal section. Never read a prior route's status.
+              ? page.locator('section[data-route-readiness="ready"], section[data-route-readiness="error"]')
+                  .filter({ has: page.getByRole("heading", { name: targetHeading, level: 1, exact: true }) })
+              : page.locator('[data-route-readiness="ready"], [data-route-readiness="error"]');
+        await terminal.first().waitFor({ state: "attached", timeout: 30_000 });
+        readinessVerdict = assertProductionRouteReadiness({
+          route,
+          state: await terminal.first().getAttribute("data-route-readiness"),
+          visibleText: await terminal.first().innerText(),
+          expectInventoryHold: process.env.VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD === "1",
+        });
       }
       await page.locator("body").waitFor({ state: "visible", timeout: 30_000 });
       await page.waitForTimeout(120);
@@ -142,6 +188,7 @@ try {
       results.push({
         viewport: viewport.name,
         route,
+        readinessVerdict,
         overflow,
         pageErrors,
         routeNetworkEvidence,

@@ -60,3 +60,38 @@ test("Stage-3 qualification-only write bridge is atomic, compensated and does no
   assert.match(sql,/'cancelled'/);
   assert.match(sql,/COMPENSATED/);
 });
+
+test("new VEDM knowledge graph read action is signed, nonce protected and read-only",async()=>{
+ const route=await readFile(join(root,"src/routes/api/vaos/bridge.ts"),"utf8");
+ assert.match(route,/KNOWLEDGE\.OBSERVE_VEDM_GRAPH/);
+ assert.match(route,/compileVedmAuthorityGraph/);
+ assert.match(route,/projectVedmAuthorityGraphForVaos/);
+ assert.match(route,/claim_vyndi_vaos_bridge_nonce/);
+ assert.match(route,/readOnly: true/);
+ const source=await readFile(join(root,"src/lib/vaos-knowledge-graph-export.ts"),"utf8");
+ assert.match(source,/currentRuntimeAuthorityVerified:false/);
+ assert.match(source,/actionAuthorized:false/);
+});
+
+test("existing Cloudflare branch previews explicitly omit production database bindings and credentials",async()=>{
+ const config=JSON.parse(await readFile(join(root,"wrangler.jsonc"),"utf8"));
+ // Previews require this block and do not inherit production vars or bindings.
+ assert.deepEqual(config.previews,{});
+ assert.ok(config.hyperdrive.some(binding=>binding.binding==='HYPERDRIVE'));
+});
+
+test("signed PO observations retain cancelled-origin procurement drafts with explicit demand lineage",async()=>{
+ const source=await readFile(join(root,"src/routes/api/vaos/bridge.ts"),"utf8");
+ const block=source.split('if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {')[1]
+   ?.split('if (actionType === "INVENTORY.OBSERVE_STOCK")')[0]??"";
+ assert.match(block,/LEFT JOIN epr_production_job_cards j ON j.id=p.job_card_id/i);
+ assert.match(block,/LEFT JOIN vyndi_sales_orders s ON s.id=j.sales_order_id/i);
+ assert.match(block,/j.status AS job_card_status/i);
+ assert.match(block,/s.status AS sales_order_status/i);
+ assert.match(block,/CANCELLED_UPSTREAM_DEMAND/);
+ assert.match(block,/UPSTREAM_DEMAND_UNVERIFIED/);
+ assert.match(block,/createOntologyReadReceipt/);
+ assert.ok(block.includes("p.status IN ('draft','pending_approval','approved','issued','part_received')"));
+ // Cancelled-origin drafts remain in auditable read data, not silently deleted/hidden.
+ assert.equal(block.includes("WHERE j.status <> 'cancelled'"),false);
+});

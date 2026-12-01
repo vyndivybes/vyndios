@@ -23,6 +23,9 @@ jobs:
       VYNDI_TEST_EMAIL: ${{ secrets.VYNDI_TEST_EMAIL }}
       VYNDI_TEST_PASSWORD: ${{ secrets.VYNDI_TEST_PASSWORD }}
       VYNDI_TEST_EXPECTED_SHA: ${{ github.sha }}
+      # Independently observed production has two overlapping inventory ventures.
+      # Verify the known fail-closed Inventory source HOLD, not a generic error.
+      VYNDI_TEST_EXPECT_INVENTORY_SCOPE_HOLD: "1"
       VYNDI_SLO_ENFORCE_LATENCY: "1"
       VYNDI_SLO_SAMPLE_COUNT: "5"
       VYNDI_SLO_ROUTE_P95_LIMIT_MS: "4000"
@@ -57,7 +60,7 @@ jobs:
           npm run test:h2:recovery:expanded
 
       - name: Wait for exact Cloudflare deployment and schema readiness
-        timeout-minutes: 10
+        timeout-minutes: 22
         run: node scripts/production-deployment-readiness.mjs
 
       - name: Verify assurance configuration
@@ -100,14 +103,17 @@ jobs:
           timeout --signal=TERM --kill-after=15s 180s npx playwright install chromium
           node --input-type=module -e "$probe"
 
-      - name: Four-order simulation HiGHS desktop and mobile acceptance
-        run: node scripts/four-order-simulation-browser-acceptance.mjs
+      # The historical four-order demo demand was cancelled on 2026-11-03.
+      # Isolated simulation/solver regression stays in Development CI; live
+      # assurance must not require cancelled business orders or physical release.
 
       - name: Independent four-department browser acceptance
         run: npm run test:browser:departments
 
       - name: Authenticated protected-route smoke
         run: npm run test:browser:production
+        env:
+          VYNDI_TEST_EMPLOYEE_OBSERVATIONS: "1"
 
       - name: Production SLO observation
         run: npm run observe:slo

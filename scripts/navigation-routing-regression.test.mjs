@@ -18,6 +18,7 @@ const decisionInbox = read("src/routes/command/decision-inbox.tsx");
 const controlTower = read("src/routes/command/control-tower.tsx");
 const managementIntelligence = read("src/routes/command/management-intelligence.tsx");
 const ibpeWorkspaceRoute = read("src/routes/command/ibpe-operating-workspace.tsx");
+const ibpeWorkspaceReport = read("src/lib/ibpe-operating-workspace-report.ts");
 const ibpeOperatingWorkspace = read("src/lib/ibpe-operating-workspace.ts");
 const ibpeProjection = read("src/components/ibpe-workspace-projection.tsx");
 
@@ -92,8 +93,10 @@ test("management intelligence remains a compatibility redirect", () => {
 
 test("IBPE Phase 1 workspace stays advisory and read-only", () => {
   assert.match(ibpeWorkspaceRoute, /createFileRoute\("\/command\/ibpe-operating-workspace"\)/);
-  assert.match(ibpeWorkspaceRoute, /getAllErpSuiteReports/);
-  assert.match(ibpeWorkspaceRoute, /buildIbpeOperatingWorkspace/);
+  assert.match(ibpeWorkspaceRoute, /getIbpeOperatingWorkspaceReport/);
+  assert.match(ibpeWorkspaceReport, /getAllErpSuiteReports/);
+  assert.match(ibpeWorkspaceReport, /buildIbpeOperatingWorkspace/);
+  assert.match(ibpeWorkspaceReport, /createServerFn/);
   assert.match(ibpeOperatingWorkspace, /mode: "read-only" as const/);
   assert.match(ibpeOperatingWorkspace, /canonicalWriteEnabled: false/);
   assert.match(ibpeOperatingWorkspace, /autonomousLearningEnabled: false/);
@@ -208,7 +211,7 @@ test("G4: lineage joins persisted order, production, procurement, receiving, gen
 
 test("G5: People & Office is first-class, compact and Finance is downstream", () => {
   assert.match(peopleOffice, /People & Office · operating administration/);
-  assert.match(peopleOffice, /Finance\s+consumes approved records only/);
+  assert.match(peopleOffice, /Finance uses approved records only/);
   assert.match(peopleOffice, /Downstream Finance/);
   assert.doesNotMatch(peopleOffice, /Finance · operating ledgers/);
   assert.match(peopleOffice, /Draft → submit → approve → supersede · expand only the register you need/);
@@ -344,7 +347,7 @@ test("G6D: integrated forecast chain uses approved authorities end-to-end", () =
 });
 
 test("G7: Command leads with today's operational control and demotes program governance", () => {
-  assert.match(commandCentre, /Command · today’s operating control/);
+  assert.match(commandCentre, /Your workspace · today/);
   assert.match(commandCentre, /Today’s control room/);
   assert.match(commandCentre, /Exceptions now/);
   assert.match(commandCentre, /Fulfillment workflow/);

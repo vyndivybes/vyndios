@@ -1,10 +1,12 @@
 import { betterAuth } from "better-auth";
+import { oauthProvider } from "@better-auth/oauth-provider";
 import { createAuthMiddleware } from "better-auth/api";
-import { bearer, genericOAuth } from "better-auth/plugins";
+import { bearer, genericOAuth, jwt } from "better-auth/plugins";
 import { getCookie } from "@tanstack/react-start/server";
 import { randomBytes } from "node:crypto";
 import { ensureDbReady, getPglite } from "../db";
 import { emailAndPasswordEnabled } from "./email-password";
+import { sendFounderEmailVerification } from "./verification-email.mjs";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { grokAccountSubject } from "./provider-subject";
 import { GROK_PROVIDERS } from "./providers";
@@ -20,7 +22,10 @@ import { resolvePostgresTransport } from "../postgres-runtime";
 import { AUTH_TRUSTED_ORIGINS, resolveAuthBaseURL, resolveAuthSecret } from "./runtime-config";
 import { excessActiveSessionTokens } from "./session-concurrency";
 import { VYNDI_SESSION_POLICY } from "./session-policy";
+import { founderOidcProviderOptions } from "./founder-oidc-provider.mjs";
+import { readProductionJwks } from "./production-jwks-reader.mjs";
 import { emitOperationalEvent } from "../observability/server";
+import { classifyAuthFailure } from "./safe-error-diagnostic";
 
 void ensureDbReady();
 
@@ -90,8 +95,15 @@ const grokTokenUrl = `${issuerBase}/api/auth/oauth2/token`;
 const grokUserInfoUrl = `${issuerBase}/api/auth/oauth2/userinfo`;
 
 const postgresTransport = await resolvePostgresTransport();
+// Better Auth is module-scoped, but its PostgreSQL transport must be selected
+// after an individual Cloudflare request has started. Do not pin the module's
+// initial DATABASE_URL fallback when Hyperdrive bindings become available.
 const postgresAuthDialect = postgresTransport
-  ? requestSafePostgresDialect(postgresTransport.connectionString)
+  ? requestSafePostgresDialect(async () => {
+      const liveTransport = await resolvePostgresTransport();
+      if (!liveTransport) throw new Error("AUTH_POSTGRES_TRANSPORT_UNAVAILABLE");
+      return liveTransport.connectionString;
+    })
   : null;
 const database = postgresAuthDialect
   ? { dialect: postgresAuthDialect, type: "postgres" as const }
@@ -220,6 +232,8 @@ const grokOAuthPlugin = authConfigured
     })
   : null;
 
+const founderOidcOptions = founderOidcProviderOptions(process.env);
+
 export const auth = betterAuth({
   baseURL,
   secret: authSecret,
@@ -236,6 +250,37 @@ export const auth = betterAuth({
   },
 
   session: VYNDI_SESSION_POLICY,
+  // The OAuth provider includes a JWT plugin. Never expose raw browser JWT
+  // issuance at /token when OAuth2.1 /oauth2/token is the only valid path.
+  ...(founderOidcOptions ? { disabledPaths: ["/token"] } : {}),
+
+  // Founder-only zero-cost Cloudflare Email Service sender. Never mark email
+  // verified from an administrator flag, chat approval or successful sign-in.
+  // Better Auth owns the one-time verification token and database transition.
+  // Delivery fails closed until an owner-approved Worker send_email binding
+  // is configured; do not lock out existing unverified users before it works.
+  emailVerification: {
+    sendVerificationEmail: async ({ user, url }) => {
+      await sendFounderEmailVerification({ user, url });
+    },
+    sendOnSignUp: false,
+    sendOnSignIn: false,
+    autoSignInAfterVerification: false,
+    expiresIn: 15 * 60,
+  },
+
+  // Better Auth's internal error logger often receives the underlying adapter
+  // cause, while getSession exposes only a generic Error. Never log the raw
+  // message, stack, arguments, SQL, session token, or connection string.
+  logger: {
+    level: "warn",
+    log: (level, message, ...args) => {
+      if (level !== "warn" && level !== "error") return;
+      const safe = classifyAuthFailure([message, ...args]);
+      if (level === "error") console.error("[auth] internal classified", { level, ...safe });
+      else console.warn("[auth] internal classified", { level, ...safe });
+    },
+  },
 
   hooks: {
     after: createAuthMiddleware(async (ctx) => {
@@ -284,6 +329,21 @@ export const auth = betterAuth({
 
   plugins: [
     gateIdentitySessions(),
+    ...(founderOidcOptions ? [
+      jwt({
+        disableSettingJwtHeader:true,
+        adapter:{
+          getJwks:async()=>{
+            // Use the same read-only SQL transport as production auth schema checks.
+            // Avoid adapter findMany's misleading empty keyring under request-scoped Workers.
+            const {getSqlServer}=await import("../db.server.ts");
+            const sql=await getSqlServer();
+            return readProductionJwks((statement,params)=>sql.query(statement,params));
+          },
+        },
+      }),
+      oauthProvider(founderOidcOptions),
+    ] : []),
     ...(grokOAuthPlugin ? [grokOAuthPlugin] : []),
     bearer(),
   ],
@@ -350,10 +410,36 @@ export async function handleAuthRequest(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * Apply the same request-owned PostgreSQL lifecycle to SSR/server-function
+ * session verification as to /api/auth handlers.
+ *
+ * The Better Auth instance is module-scoped; the database *connection* must
+ * never escape an individual Cloudflare Worker request. The auth handler
+ * already uses runInRequest(), but auth.api.getSession() from SSR previously
+ * bypassed that boundary and created separate ephemeral connections.
+ *
+ * This helper does not alter cookie verification or user authorization.
+ */
+export async function withAuthPostgresRequest<T>(work: () => Promise<T>): Promise<T> {
+  return postgresAuthDialect
+    ? postgresAuthDialect.runInRequest(work)
+    : work();
+}
+
 /** Record a server-side session lookup failure without logging cookie/token values. */
-export function logSessionLookupFailure(request: Request, error: unknown): void {
+export async function logSessionLookupFailure(request: Request, error: unknown): Promise<void> {
   const details = authFailureDetails(request, error);
-  console.error("[auth] Better Auth getSession failed", details);
+  // The module bootstrap transport may differ from the Worker request's actual
+  // binding selection. This second label is computed inside the failing request.
+  const requestTransportSource = await resolvePostgresTransport()
+    .then((transport) => transport?.source ?? "pglite")
+    .catch(() => "unavailable");
+  console.error("[auth] Better Auth getSession failed", {
+    ...details,
+    requestTransportSource,
+    safeFailure: classifyAuthFailure(error),
+  });
   emitOperationalEvent({
     component: "auth",
     operation: "session-lookup",

@@ -63,7 +63,8 @@ test("Commercial defaults components and Production exposes one batch approval",
 test("Production exposes confirmed-order to current job-card reconciliation instead of silently hiding gaps", async () => {
   const production = await text("src/routes/command/production.tsx");
   assert.match(production, /Confirmed orders/);
-  assert.match(production, /Order → Job Card reconciliation/);
+  assert.match(production, /title="Orders to review"/);
+  assert.match(production, /Each confirmed order needs a job card at the same revision/);
   assert.match(production, /Missing \/ stale/);
   assert.match(production, /Reconcile all/);
   assert.match(production, /synchronizedOrders/);
@@ -205,7 +206,7 @@ test("Cash and Balance Sheet consume canonical posted authorities rather than pl
 
   assert.match(cash, /listCanonicalCashAuthority/);
   assert.match(cash, /vyndi_cash_authority/);
-  assert.match(cash, /transaction-derived and verified monthly actuals/);
+  assert.match(cash, /monthly cash from posted transactions and verified actuals/);
   assert.doesNotMatch(cash, /buildAccountingModel/);
   assert.doesNotMatch(cash, /Cash inflow modeled at sale/);
 

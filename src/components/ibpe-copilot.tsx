@@ -1,7 +1,8 @@
 import { isVibpeContextualRequest } from "@/lib/vibpe-intent";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "@tanstack/react-router";
-import { Bot, BrainCircuit, ChevronRight, ExternalLink, FileSearch, Printer, Send, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Bot, BrainCircuit, ChevronRight, ExternalLink, FileSearch, Mic, MicOff, Printer, Send, ShieldCheck, Sparkles, X } from "lucide-react";
+import { createLocalDictation } from "@/lib/local-dictation.mjs";
 import { VIBPE_COPILOT_NAME } from "@/lib/ibpe-brand";
 import { VYNDI_PRINT_BRAND_CSS, vyndiPrintBrandMarkup } from "@/lib/print-brand";
 import { askIbpeCopilot, type IbpeCopilotResponse } from "@/lib/ibpe-copilot";
@@ -179,6 +180,10 @@ export function IbpeCopilot() {
   const [scenario, setScenario] = useState<IbpeScenarioRequest | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const dictationRef = useRef<ReturnType<typeof createLocalDictation> | null>(null);
+  const [dictationSupported, setDictationSupported] = useState(false);
+  const [dictationState, setDictationState] = useState("idle");
+  const requestActive = useRef(false);
   const workspace = useMemo(() => workspaceLabel(pathname), [pathname]);
 
   useEffect(() => {
@@ -204,6 +209,38 @@ export function IbpeCopilot() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages, busy]);
+
+  useEffect(() => {
+    if (!open) return;
+    type Recognition = NonNullable<Parameters<typeof createLocalDictation>[0]>["Recognition"];
+    const browser = window as unknown as { SpeechRecognition?: Recognition; webkitSpeechRecognition?: Recognition };
+    const Recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+    setDictationSupported(typeof Recognition?.available === "function" && window.isSecureContext);
+    let mounted = true;
+    const voice = createLocalDictation({
+      Recognition,
+      onDraft: (text) => setQuestion((previous) => (previous.trim() ? previous.trimEnd() + " " + text : text).slice(0, 8000)),
+      onState: (state) => { if (mounted) setDictationState(state); },
+    });
+    dictationRef.current = voice;
+    setDictationState("idle");
+    const stopWhenHidden = () => { if (document.visibilityState !== "visible") voice.stop(); };
+    const stopOnExit = () => voice.stop();
+    document.addEventListener("visibilitychange", stopWhenHidden);
+    window.addEventListener("pagehide", stopOnExit);
+    return () => {
+      mounted = false;
+      voice.stop();
+      dictationRef.current = null;
+      document.removeEventListener("visibilitychange", stopWhenHidden);
+      window.removeEventListener("pagehide", stopOnExit);
+    };
+  }, [open, pathname]);
+
+  function closeCopilot() {
+    dictationRef.current?.stop();
+    setOpen(false);
+  }
 
   async function resolveOne(clean: string): Promise<RoutedAnswer> {
     if (!isVibpeContextualRequest(clean)) {
@@ -268,7 +305,9 @@ export function IbpeCopilot() {
 
   async function ask(text = question) {
     const clean = text.trim();
-    if (!clean || busy) return;
+    if (!clean || busy || requestActive.current) return;
+    requestActive.current = true;
+    dictationRef.current?.stop();
     const userMessage: Message = { id: crypto.randomUUID(), role: "user", text: clean };
     setMessages((current) => [...current, userMessage]);
     setQuestion("");
@@ -337,6 +376,7 @@ export function IbpeCopilot() {
         },
       ]);
     } finally {
+      requestActive.current = false;
       setBusy(false);
     }
   }
@@ -356,7 +396,7 @@ export function IbpeCopilot() {
 
       {open ? (
         <div className="fixed inset-0 z-50 flex justify-end bg-bg/55 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={VIBPE_COPILOT_NAME}>
-          <button type="button" aria-label={`Close ${VIBPE_COPILOT_NAME}`} className="absolute inset-0 cursor-default" onClick={() => setOpen(false)} />
+          <button type="button" aria-label={`Close ${VIBPE_COPILOT_NAME}`} className="absolute inset-0 cursor-default" onClick={closeCopilot} />
           <aside className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-border bg-bg shadow-2xl">
             <header className="border-b border-border bg-surface/55 px-5 py-4">
               <div className="flex items-start justify-between gap-4">
@@ -365,15 +405,13 @@ export function IbpeCopilot() {
                   <div className="min-w-0">
                     <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-green">VYNDI Intelligence</p>
                     <h2 className="font-display text-xl font-semibold text-fg">{VIBPE_COPILOT_NAME}</h2>
-                    <p className="mt-1 text-xs leading-5 text-muted">{workspace} · deterministic business truth first, commit-pinned cross-repo knowledge second, AI explanation last.</p>
+                    <p className="mt-1 text-xs leading-5 text-muted">{workspace} · Read-only advice, verified sources where available.</p>
                   </div>
                 </div>
-                <button type="button" onClick={() => setOpen(false)} className="flex size-10 items-center justify-center rounded-lg border border-border text-muted transition hover:border-accent/50 hover:text-fg" aria-label="Close"><X className="size-4" /></button>
+                <button type="button" onClick={closeCopilot} className="flex size-11 items-center justify-center rounded-lg border border-border text-muted transition hover:border-accent/50 hover:text-fg" aria-label="Close"><X className="size-4" /></button>
               </div>
               <div className="mt-3 flex flex-wrap gap-2 text-[10px] uppercase tracking-wider">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 px-2.5 py-1 text-muted"><ShieldCheck className="size-3 text-green" /> Advisory only</span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 px-2.5 py-1 text-muted"><FileSearch className="size-3 text-accent" /> Vernacular traceability</span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg/60 px-2.5 py-1 text-muted"><BrainCircuit className="size-3 text-accent" /> Cross-repo knowledge</span>
                 {scenario ? <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/8 px-2.5 py-1 text-accent"><Sparkles className="size-3" /> {scenario.label}</span> : <span className="rounded-full border border-border bg-bg/60 px-2.5 py-1 text-muted">Governed baseline</span>}
               </div>
             </header>
@@ -382,19 +420,19 @@ export function IbpeCopilot() {
               {messages.length === 0 ? (
                 <div className="space-y-5">
                   <div className="rounded-xl border border-border bg-surface/35 p-4">
-                    <p className="font-medium text-fg">Explore the operating model and trace governed records.</p>
-                    <p className="mt-2 text-sm leading-6 text-muted">Ask about cash, demand, procurement, capacity, ERP optimization, finance controls or the current VEDM engineering configuration. VIBPE can also use commit-pinned Vāyú repository evidence and ordinary shorthand / mixed Tamil-English wording to trace an Order, Job Card, Traveller/serial, MR, PO, GRN, Quality Release, Dispatch or Invoice. Partial identifiers are accepted.</p>
+                    <p className="font-medium text-fg">Ask about the business or find a related record.</p>
+                    <p className="mt-2 text-sm leading-6 text-muted">Ask about cash, demand, procurement, capacity, ERP optimization, finance controls or the current VEDM engineering configuration. Vernacular traceability supports ordinary shorthand and mixed Tamil-English wording. VIBPE can also use commit-pinned Vāyú repository evidence to trace an Order, Job Card, Traveller/serial, MR, PO, GRN, Quality Release, Dispatch or Invoice. Partial identifiers are accepted.</p>
                   </div>
-                  <div>
-                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-green">Useful questions</p>
-                    <div className="grid gap-2">
+                  <details className="rounded-xl border border-border p-3">
+                    <summary className="cursor-pointer text-sm font-medium text-muted">Useful questions</summary>
+                    <div className="mt-3 grid gap-2">
                       {suggestions.map((item) => (
                         <button key={item} type="button" onClick={() => void ask(item)} className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-border bg-surface/25 px-3 py-2.5 text-left text-sm text-muted transition hover:border-accent/40 hover:text-fg">
                           <span>{item}</span><ChevronRight className="size-4 shrink-0 text-accent" />
                         </button>
                       ))}
                     </div>
-                  </div>
+                  </details>
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -482,23 +520,33 @@ export function IbpeCopilot() {
                   <button type="button" onClick={() => setScenario(null)} className="text-accent hover:text-fg">Use baseline</button>
                 </div>
               ) : null}
-              <div className="flex items-end gap-2">
+              <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void ask(); }}>
                 <textarea
                   value={question}
                   onChange={(event) => setQuestion(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                       event.preventDefault();
                       void ask();
                     }
                   }}
                   rows={2}
                   maxLength={8000}
-                  placeholder={`Ask ${VIBPE_COPILOT_NAME} normally — e.g. “061E6697 related papers”, “C3 cycles oda pending PO”, or paste a numbered multi-question review…`}
+                  aria-label={`Message ${VIBPE_COPILOT_NAME}`}
+                  placeholder={`Ask ${VIBPE_COPILOT_NAME}…`}
                   className="min-h-12 flex-1 resize-none rounded-xl border border-border bg-bg px-3 py-2.5 text-sm text-fg outline-none transition placeholder:text-subtle focus:border-accent/60"
                 />
-                <button type="button" disabled={busy || !question.trim()} onClick={() => void ask()} className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-accent text-bg transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40" aria-label={`Ask ${VIBPE_COPILOT_NAME}`}><Send className="size-4" /></button>
-              </div>
+                <div className="flex items-center justify-end gap-2">
+                  {dictationSupported ? <button type="button" disabled={busy} aria-label="Dictate question locally" aria-pressed={dictationState === "listening" || dictationState === "checking"} title="On-device dictation fills the draft; review before sending" onClick={() => {
+                    if (dictationState === "listening" || dictationState === "checking") dictationRef.current?.stop();
+                    else void dictationRef.current?.start();
+                  }} className="flex size-11 items-center justify-center rounded-xl border border-border text-muted hover:text-fg focus-visible:outline focus-visible:outline-accent disabled:opacity-40">
+                    {dictationState === "listening" ? <MicOff className="size-5" /> : <Mic className="size-5" />}
+                  </button> : null}
+                  <button type="submit" disabled={busy || !question.trim()} className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-accent text-bg transition hover:opacity-90 focus-visible:outline focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40" aria-label={`Ask ${VIBPE_COPILOT_NAME}`}><Send className="size-4" /></button>
+                </div>
+              </form>
+              {dictationState !== "idle" ? <p role="status" className="mt-2 text-xs text-muted">{dictationState === "checking" ? "Checking on-device speech…" : dictationState === "listening" ? "Listening locally. Review your draft before sending." : "Local speech unavailable. Type your question instead."}</p> : null}
               <p className="mt-2 text-[10px] leading-4 text-subtle">Read-only governance, commit-pinned repository knowledge, operational status and traceability can be queried here; numbered multi-question reviews are routed one question at a time. Authorised transaction and engineering-release workspaces remain the only places to approve or execute controlled actions.</p>
             </footer>
           </aside>

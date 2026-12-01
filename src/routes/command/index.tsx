@@ -5,18 +5,23 @@ import { FOUNDER_GATES, FOUNDER_STATUS_LABELS, resolveFounderActions } from "@/l
 import { listCanonicalCashAuthority } from "@/lib/finance-governance-authority";
 import { lakh } from "@/lib/format";
 import { getOperatingLineage } from "@/lib/operating-lineage";
+import {readCommandLineage} from "@/lib/command-centre-source-readiness.mjs";
 import { canAccessRoute } from "@/lib/page-access";
 import { getDecisionInboxData } from "@/lib/procure-to-pay-authority";
 import { useVeloxis } from "@/lib/store";
+import { INTERNAL_STARTUP_MODE } from "@/lib/internal-startup-mode";
 
 export const Route = createFileRoute("/command/")({
   loader: async ({ context }) => {
-    const [lineage, inbox, cashAuthority] = await Promise.all([
-      getOperatingLineage(),
+    // A mixed-venture stock source HOLD must not crash the founder's internal
+    // planning desk. All unrelated auth/database failures remain fatal.
+    const [lineageRead, inbox, cashAuthority] = await Promise.all([
+      readCommandLineage(getOperatingLineage),
       getDecisionInboxData(),
       listCanonicalCashAuthority(),
     ]);
-    return { role: context.commandRole, lineage, inbox, cashAuthority };
+    return { role: context.commandRole, lineage:lineageRead.rows,
+      lineageScopeHold:lineageRead.sourceHold, inbox, cashAuthority };
   },
   component: CommandCentre,
 });
@@ -25,7 +30,8 @@ const PRIORITY_RANK = { critical: 0, high: 1, normal: 2 } as const;
 const text = (row: Record<string, unknown>, key: string) => String(row[key] ?? "");
 
 function CommandCentre() {
-  const { role, lineage, inbox, cashAuthority } = Route.useLoaderData();
+  const { role, lineage, lineageScopeHold, inbox, cashAuthority } = Route.useLoaderData();
+  const materialScopeHold=Boolean(inbox.materialScopeHold);
   const accessible = (to: string) => canAccessRoute(role, to);
   const actionProgress = useVeloxis((s) => s.actions);
   const founderActions = resolveFounderActions(actionProgress);
@@ -58,24 +64,41 @@ function CommandCentre() {
   );
 
   const workflow = [
-    ["Demand / Orders", `${lineage.length} committed order${lineage.length === 1 ? "" : "s"}`, "/command/sales"],
-    ["Job Card / BOM", `${currentJobCards}/${lineage.length} current job-card lineage`, "/command/production"],
-    ["Material", shortageLines ? `${shortageLines} live shortage line(s)` : "No live order-linked shortage", "/command/inventory"],
-    ["Purchase", `${linkedPos} linked PO record(s)`, "/command/purchase-execution"],
-    ["Receiving", `${grns} GRN record(s)`, "/command/receiving"],
-    ["Traveller / Build", `${travellers} traveller(s)`, "/command/production"],
+    ["Demand / Orders", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${lineage.length} source order record${lineage.length === 1 ? "" : "s"} (classification required)`), "/command/sales"],
+    ["Job Card / BOM", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${currentJobCards}/${lineage.length} current job-card lineage`), "/command/production"],
+    ["Material", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (shortageLines ? `${shortageLines} source shortage line(s)` : "No source order-linked shortage"), "/command/inventory"],
+    ["Purchase", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${linkedPos} linked PO record(s)`), "/command/purchase-execution"],
+    ["Receiving", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${grns} GRN record(s)`), "/command/receiving"],
+    ["Traveller / Build", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${travellers} traveller(s)`), "/command/production"],
     ["Quality", "Specialist inspection / NCR control", "/command/quality"],
-    ["Shipment → Collection", `${shipments} shipment · ${invoices} invoice · ${collections} collection`, "/command/receivables"],
+    ["Shipment → Collection", lineageScopeHold ? "HOLD — inventory-linked lineage unverified" : (`${shipments} shipment · ${invoices} invoice · ${collections} collection`), "/command/receivables"],
   ] as const;
 
   return (
     <div className="space-y-6">
+      {lineageScopeHold && (
+        <section role="alert" data-command-source-readiness="source-scope-hold" className="rounded-xl border border-warn/50 bg-surface p-4">
+          <p className="text-sm font-bold text-warn">Inventory-linked workflow HOLD · VYNDI_INVENTORY_VENTURE_SCOPE_HOLD</p>
+          <p className="mt-2 text-xs leading-5 text-muted">Legacy inventory and ATP combine distinct ventures. Order-linked job cards, shortages, purchasing/receiving genealogy, traveller and dispatch counts are unavailable, NOT zero. Continue internal tasks, engineering preparation and founder-reviewed draft workflows; do not make stock, physical production or purchasing commitments from these sources.</p>
+        </section>
+      )}
+      <section aria-label="Internal startup operating mode" className="rounded-xl border border-accent/40 bg-surface/50 p-4">
+        <p className="text-xs font-semibold uppercase tracking-[0.15em] text-accent">Internal startup workspace · {INTERNAL_STARTUP_MODE.company}</p>
+        <p className="mt-2 text-sm text-fg">Startup planning and preparation — engineering coordination, supplier research, draft CRM, finance scenarios and internal task review.</p>
+        <p className="mt-2 text-xs leading-5 text-muted">Historical source records are simulation-only by founder declaration. New source records require their own classification. Founder-authorized VAOS may autonomously prepare and persist audited internal drafts, planning reports and internal task proposals; existing authenticated role and source controls still apply. Purchase commitments and external communications remain awaiting founder approval.</p>
+        <div className="mt-3 flex flex-wrap gap-4 text-xs font-semibold text-accent">
+          {accessible("/command/founder-command") && <WorkLink to="/command/founder-command">Founder plan</WorkLink>}
+          {accessible("/command/actions") && <WorkLink to="/command/actions">Internal tasks</WorkLink>}
+          {accessible("/command/engineering") && <WorkLink to="/command/engineering">Engineering</WorkLink>}
+          {accessible("/command/decision-inbox") && <WorkLink to="/command/decision-inbox">Review queue</WorkLink>}
+        </div>
+      </section>
       <BusinessIntelligenceStudio />
       <header className="flex flex-col gap-4 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <p className="text-[11px] uppercase tracking-[0.2em] text-green">Command · today’s operating control</p>
+          <p className="text-[11px] uppercase tracking-[0.2em] text-green">Your workspace · today</p>
           <h1 className="mt-1 font-display text-4xl text-accent">Command Centre</h1>
-          <p className="mt-2 max-w-4xl text-sm leading-6 text-muted">Start here for what needs attention now, where the fulfillment chain stands, which decision is waiting, and where to act. Detailed transactions remain in their owning workspaces.</p>
+          <p className="mt-2 max-w-4xl text-sm leading-6 text-muted">See what needs attention, review your orders and open the workspace where you can take action.</p>
         </div>
         <div className="flex flex-wrap gap-3 text-sm font-semibold">
           {accessible("/command/intelligence") && <WorkLink to="/command/intelligence" className="text-accent hover:text-fg">Product Intelligence →</WorkLink>}
@@ -86,19 +109,19 @@ function CommandCentre() {
       </header>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label="Needs action" value={String(actionItems.length)} hint="Governed Action Inbox" tone={actionItems.length ? "warn" : "ok"} />
-        <Kpi label="Orders in flow" value={String(lineage.length)} hint={`${currentJobCards}/${lineage.length} current Job Cards`} tone={lineage.length && currentJobCards === lineage.length ? "ok" : "warn"} />
-        <Kpi label="Live shortage lines" value={String(shortageLines)} hint={`${linkedPos} linked PO records`} tone={shortageLines ? "danger" : "ok"} />
+        <Kpi label="Needs action" value={materialScopeHold ? "PARTIAL" : String(actionItems.length)} hint={materialScopeHold ? "Non-stock approval records only · material exceptions source HOLD" : "Governed Action Inbox"} tone={materialScopeHold || actionItems.length ? "warn" : "ok"} />
+        <Kpi label="Source order records" value={lineageScopeHold ? "HOLD" : String(lineage.length)} hint={lineageScopeHold ? "Inventory-linked lineage not certified" : `${currentJobCards}/${lineage.length} current Job Cards`} tone={lineageScopeHold ? "warn" : lineage.length && currentJobCards === lineage.length ? "ok" : "warn"} />
+        <Kpi label="Source shortage lines" value={lineageScopeHold ? "HOLD" : String(shortageLines)} hint={lineageScopeHold ? "Inventory venture scope unverified" : `${linkedPos} linked PO records`} tone={lineageScopeHold ? "warn" : shortageLines ? "danger" : "ok"} />
         <Kpi label="Canonical cash" value={lakh(currentCash)} hint={currentCashMonth ? `M${currentCashMonth} · verified cash authority` : "No verified cash actual"} tone={cashTone} />
       </div>
 
-      <Panel title="Today’s control room" kicker="Four canonical places to understand → decide → act">
+      <Panel title="Today’s control room" kicker="Review the queue, follow orders or open planning">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {[
-            ["Action Inbox", `${actionItems.length} governed action(s) waiting`, "/command/decision-inbox"],
-            ["Operations", `${lineage.length} order lineage row(s) · ${shortageLines} shortages`, "/command/operations"],
-            ["ERP Reports", "Read-only cross-functional evidence pack", "/command/control-tower"],
-            ["VIBPE Workspace", "Briefing, report snapshots and advisory intelligence", "/command/ibpe-operating-workspace"],
+            ["Action Inbox", materialScopeHold ? "PARTIAL · non-stock approvals only" : `${actionItems.length} governed action(s) waiting`, "/command/decision-inbox"],
+            ["Operations", lineageScopeHold ? "HOLD · inventory-linked lineage unverified" : `${lineage.length} order lineage row(s) · ${shortageLines} shortages`, "/command/operations"],
+            ["ERP Reports", "Reports across sales, operations and finance", "/command/control-tower"],
+            ["VIBPE Workspace", "Planning briefings and saved reports", "/command/ibpe-operating-workspace"],
           ]
             .filter(([, , to]) => accessible(to))
             .map(([title, detail, to]) => (
@@ -111,9 +134,9 @@ function CommandCentre() {
         </div>
       </Panel>
 
-      <Panel title="Exceptions now" kicker="Action Inbox evidence · compact · highest priority remains in the source queue">
+      <Panel title="Exceptions now" kicker="Review up to eight items, then open the inbox for the full queue">
         {actionItems.length === 0 ? (
-          <p className="text-sm text-muted">No governed action is waiting.</p>
+          <p className="text-sm text-muted">{materialScopeHold ? "No non-stock approvals currently shown; material exceptions are withheld under source HOLD." : "No governed action is waiting."}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full table-auto text-left text-xs">
@@ -137,7 +160,7 @@ function CommandCentre() {
         {actionItems.length > 8 && accessible("/command/decision-inbox") ? <WorkLink to="/command/decision-inbox" className="mt-3 inline-block text-xs font-semibold text-accent">Open all {actionItems.length} actions →</WorkLink> : null}
       </Panel>
 
-      <Panel title="Fulfillment workflow" kicker="One business object across owning controls">
+      <Panel title="Fulfillment workflow" kicker="Follow orders from demand through collection">
         <div className="overflow-x-auto">
           <table className="w-full table-auto text-left text-xs">
             <thead className="border-b border-border text-[10px] uppercase tracking-[0.14em] text-subtle"><tr><th className="px-3 py-2">Stage</th><th className="px-3 py-2">Current signal</th><th className="px-3 py-2 text-right">Open owner</th></tr></thead>
@@ -150,7 +173,7 @@ function CommandCentre() {
         </div>
       </Panel>
 
-      <Panel title="Go to the work" kicker="One canonical destination per operating owner">
+      <Panel title="Go to the work" kicker="Choose the team or task you need">
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {[
             ["Plan & Sales", "Operating plan, demand, orders, GTM, market and scenarios", "/command/planning"],
@@ -223,7 +246,7 @@ function CommandCentre() {
             .filter(([, to]) => accessible(to))
             .map(([label, to]) => <WorkLink key={to} to={to} className="rounded-md border border-border p-3 hover:border-accent hover:text-fg">{label}</WorkLink>)}
         </div>
-        <p className="mt-3 text-xs leading-5 text-subtle">Command summarizes evidence; it does not own detailed transactions. Action Inbox remains the governed queue, Operations reconciles fulfillment lineage, ERP Reports provide read-only evidence and VIBPE remains advisory.</p>
+        <p className="mt-3 text-xs leading-5 text-subtle">Use the Action Inbox to review work waiting for a decision, Operations to follow orders, and ERP Reports to inspect records. VIBPE provides planning advice; your team approves transactions in the relevant workspace.</p>
       </details>
     </div>
   );

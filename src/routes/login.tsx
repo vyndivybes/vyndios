@@ -72,6 +72,7 @@ function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [verificationNotice, setVerificationNotice] = useState("");
   const [granted, setGranted] = useState(false);
   const [bootMessage, setBootMessage] = useState<string | null>(null);
   const [introVisible, setIntroVisible] = useState(true);
@@ -465,6 +466,33 @@ function LoginPage() {
     if (cardRef.current) cardRef.current.style.transform = "rotateY(0deg) rotateX(0deg)";
   }
 
+  async function requestEmailVerification() {
+    const selectedEmail = email.trim().toLowerCase();
+    if (selectedEmail !== "shyamsundhar1982@gmail.com") {
+      setVerificationNotice("This verification pilot is restricted to the registered founder account.");
+      return;
+    }
+    setBusy(true);
+    setVerificationNotice("");
+    setError("");
+    try {
+      const { authClient } = await import("@/lib/auth/client");
+      const result = await authClient.sendVerificationEmail({
+        email: selectedEmail,
+        callbackURL: "/login",
+      });
+      if (result.error) {
+        setVerificationNotice("Email delivery is not yet configured. Ask the administrator to activate the free verification sender.");
+      } else {
+        setVerificationNotice("Verification requested. Check your registered inbox for a link. No account is verified until you open it.");
+      }
+    } catch {
+      setVerificationNotice("Email delivery is not yet configured. Ask the administrator to activate the free verification sender.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -548,7 +576,7 @@ function LoginPage() {
         <div className="vy-login__intro-brand">VIBPE Co-Pilot 2.0</div>
         <div className="vy-login__intro-product">VYNDI</div>
         <div className="vy-login__intro-tag">Wind — Rendered in Carbon</div>
-        <button type="button" className="vy-login__skip" onClick={beginCinematic}>Skip Intro</button>
+        <button type="button" className="vy-login__skip" onClick={beginCinematic}>Skip intro</button>
       </section>
 
       <div className="vy-login__corner vy-login__corner--tl" aria-hidden="true" />
@@ -564,7 +592,7 @@ function LoginPage() {
             <small>VYNDI OS → VIBPE Co-Pilot 2.0 → VYNDI</small>
           </div>
         </div>
-        <div className="vy-login__status"><span className="vy-login__status-dot" />Governed System · Online</div>
+        <div className="vy-login__status"><span className="vy-login__status-dot" />VYNDI OS sign-in</div>
       </header>
 
       <div className="vy-login__main">
@@ -572,7 +600,7 @@ function LoginPage() {
           <div className="vy-login__eyebrow">Secure Access · VYNDI OS</div>
           <h1>WIND<span className="vy-login__tagline">— RENDERED IN CARBON —</span></h1>
           <p className="vy-login__desc">
-            Enter the governed VYNDI business operating system for engineering, planning, supply and production, commercial, finance, and governance.
+            Sign in to plan work, manage orders, follow builds and review your team's records.
           </p>
           <div className="vy-login__metrics" aria-label="System scope">
             <div className="vy-login__metric"><strong>36</strong><span>Month Master Plan</span></div>
@@ -590,9 +618,9 @@ function LoginPage() {
             className="vy-login__card"
             aria-label="VYNDI Command Centre sign in"
           >
-            <div className="vy-login__card-tag">Controlled Access</div>
+            <div className="vy-login__card-tag">Sign in</div>
             <h2>AUTHENTICATE</h2>
-            <p className="vy-login__card-sub">VYNDI Program Access</p>
+            <p className="vy-login__card-sub">Your VYNDI OS account</p>
 
             {search.created ? <p className="vy-login__success">Account created successfully. Sign in with the new credentials.</p> : null}
             {error ? <p role="alert" className="vy-login__error">{error}</p> : null}
@@ -608,7 +636,7 @@ function LoginPage() {
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
               />
-              <label htmlFor="vyndi-email">Authorised Email</label>
+              <label htmlFor="vyndi-email">Email address</label>
             </div>
 
             <div className="vy-login__field">
@@ -625,13 +653,22 @@ function LoginPage() {
               <label htmlFor="vyndi-password">Password</label>
             </div>
 
-            <div className="vy-login__access-note"><span>Individual authority</span><span>RBAC enforced</span></div>
+            <div className="vy-login__access-note"><span>Your individual account</span><span>Access follows your role</span></div>
 
             <button className="vy-login__launch" disabled={busy || warping} aria-busy={busy || warping}>
-              {granted ? "Clearance Granted" : busy ? "Authorizing" : "Authorize · Enter Command"}
+              {granted ? "Signed in" : busy ? "Signing in…" : "Sign in to VYNDI OS"}
             </button>
 
-            <div className="vy-login__secure"><ShieldCheck aria-hidden="true" />Session protected · governed access</div>
+            <button
+              type="button"
+              onClick={() => void requestEmailVerification()}
+              disabled={busy || warping || !email.trim()}
+              className="w-full rounded-xl border border-white/20 bg-white/[0.06] px-4 py-2.5 text-sm font-semibold text-white/90 disabled:opacity-50"
+            >
+              Send verification link
+            </button>
+            {verificationNotice ? <p role="status" aria-live="polite" className="mt-2 text-xs text-white/75">{verificationNotice}</p> : null}
+            <div className="vy-login__secure"><ShieldCheck aria-hidden="true" />Secure sign-in</div>
             <Link to="/" className="vy-login__back">Return to VYNDI</Link>
           </form>
         </div>
