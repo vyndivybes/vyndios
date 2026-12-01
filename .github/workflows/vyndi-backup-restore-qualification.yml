@@ -1,5 +1,9 @@
 name: VYNDI Encrypted Backup Isolated Restore Qualification
 on:
+  # One approved isolated qualification; never merge this branch trigger into main.
+  push:
+    branches: ['qual/recovery-readback-20261202']
+    paths: ['.github/workflows/vyndi-backup-restore-qualification.yml']
   workflow_dispatch:
     inputs:
       backup_date_ist:
@@ -36,9 +40,9 @@ jobs:
       RCLONE_CONFIG_GDRIVE_CLIENT_ID: ${{ secrets.VYNDI_GDRIVE_CLIENT_ID }}
       RCLONE_CONFIG_GDRIVE_CLIENT_SECRET: ${{ secrets.VYNDI_GDRIVE_CLIENT_SECRET }}
       RCLONE_CONFIG_GDRIVE_TOKEN: ${{ secrets.VYNDI_GDRIVE_OAUTH_TOKEN }}
-      BACKUP_DATE_IST: ${{ inputs.backup_date_ist }}
-      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
-      BACKUP_ATTEMPT: ${{ inputs.backup_attempt }}
+      BACKUP_DATE_IST: ${{ inputs.backup_date_ist || '2026-11-19' }}
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id || '44440922580' }}
+      BACKUP_ATTEMPT: ${{ inputs.backup_attempt || '2' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install decryption and read-only remote tools
