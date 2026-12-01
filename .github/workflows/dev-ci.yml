@@ -142,8 +142,14 @@ jobs:
       - name: Hyperdrive runtime reconciliation
         run: npm run test:runtime-hyperdrive
 
+      - name: Bounded migration-ledger timeout recovery
+        run: node --experimental-strip-types --test src/lib/migration-ledger-retry.test.ts
+
       - name: Golden MES qualification
         run: npm run test:mes:golden
+
+      - name: Isolated four-order operational smoke (no cloud target)
+        run: node --test scripts/capability-test-fixture.test.mjs
 
       - name: H4 IAM / SoD qualification
         run: npm run test:h4:iam
