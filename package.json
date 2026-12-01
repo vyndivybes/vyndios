@@ -5,7 +5,8 @@
   "type": "module",
   "overrides": {
     "nf3": "0.3.17",
-    "minimatch": "11.0.9"
+    "minimatch": "11.0.9",
+    "ws": "8.23.1"
   },
   "scripts": {
     "postinstall": "node scripts/security/picomatch-guard.mjs --apply",
