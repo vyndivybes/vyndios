@@ -1,0 +1,34 @@
+name: Backup Snapshot Witness Qualification (Unreleased)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/backup-export-witness.psql'
+      - 'scripts/backup-export-witness-fixture.sh'
+      - 'scripts/backup-restore-least-privilege.sql'
+      - '.github/workflows/google-drive-books-backup.yml'
+      - '.github/workflows/vyndi-backup-restore-qualification.yml'
+      - '.github/workflows/backup-snapshot-witness-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  snapshot-witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: a01_test
+          POSTGRES_PASSWORD: a01_fixture_only
+          POSTGRES_DB: a01_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U a01_test -d a01_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify snapshot witness, archive integrity, concurrent source change and error propagation
+        run: bash scripts/backup-export-witness-fixture.sh

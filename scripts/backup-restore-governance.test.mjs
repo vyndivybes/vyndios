@@ -43,3 +43,18 @@ test("scheduled backup version probe does not truncate rclone output through a p
   assert.match(backup, /^\s*rclone version\s*$/m);
   assert.doesNotMatch(backup, /rclone version\s*\|/);
 });
+
+test("new archive restore requires source-side witness and verifies ciphertext before decryption", async () => {
+  const backup = await readFile(new URL("../.github/workflows/google-drive-books-backup.yml", import.meta.url), "utf8");
+  assert.match(backup, /backup-export-witness\.psql:\/export\.psql:ro/);
+  assert.match(backup, /source_witness="\$\(cat "\$backup_dir\/source-manifest\.txt"\)"/);
+  assert.match(backup, /Restore source witness.*\$SOURCE_WITNESS\|\$LOCAL_SHA256/);
+  assert.ok(backup.indexOf('test "$remote_sha" = "$LOCAL_SHA256"') < backup.indexOf("Restore source witness"));
+  assert.match(workflow, /2026-11-19\/44440922580\/2.*-z "\$SOURCE_WITNESS"/);
+  assert.match(workflow, /expected_sha="\$\{BASH_REMATCH\[4\]\}"/);
+  assert.ok(workflow.indexOf('test "$(sha256sum "$archive_file"') < workflow.indexOf("age --decrypt"));
+  assert.match(workflow, /test "\$table_count" = "\$expected_tables"/);
+  assert.match(workflow, /test "\$manifest" = "\$expected_manifest"/);
+  assert.match(workflow, /test "\$private_rows" = "\$expected_private_rows"/);
+  assert.match(sql, /row_count < 1 OR row_count <> current_setting/);
+});

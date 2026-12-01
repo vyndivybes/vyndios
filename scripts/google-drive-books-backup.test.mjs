@@ -21,8 +21,13 @@ test("only private, encrypted database bytes are uploaded, not saved as artifact
   assert.match(y, /pg_dump/);
   assert.match(y, /sslmode=require/);
   assert.match(y, /sslmode=verify-full/);
-  assert.match(y, /--no-owner/);
-  assert.match(y, /--no-acl/);
+  // Follow the actual read-only mounted export script, not comments in YAML.
+  assert.match(y, /scripts\/backup-export-witness\.psql:\/export\.psql:ro/);
+  assert.match(y, /psql -XqAt --no-password -v ON_ERROR_STOP=1 .*--file=\/export\.psql' \\\s*\| age -r/);
+  const exporter = readFileSync(new URL("./backup-export-witness.psql", import.meta.url), "utf8");
+  assert.match(exporter, /^\\! pg_dump [^\n]*--snapshot="\$VYNDI_BACKUP_SNAPSHOT"[^\n]*--format=custom --no-owner --no-acl\s*$/m);
+  assert.match(exporter, /^\\if :SHELL_ERROR\s*\n\s*SELECT 1\/0;/m);
+  assert.doesNotMatch(exporter, /^\\! pg_dump [^\n]*(?:--file=| -f | >)/m);
   assert.match(y, /age -r/);
   assert.match(y, /rclone copyto/);
   assert.match(y, /rclone cat/);
