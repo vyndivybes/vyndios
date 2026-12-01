@@ -104,3 +104,18 @@ test('generated asset without map or nonempty module evidence is not silently ex
     assert.deepEqual(report.uncovered,['assets/asset.js']);
   });
 });
+
+test('pure ESM forwarding chain is covered transitively only through a mapped local target',async()=>{
+  await withBundle({'entry.js':bytes,'entry.js.map':map(['src/entry.ts']),'alias.js':'export {default} from "./entry.js";','forward.js':'import X from "./alias.js"; export {X as default};'},async root=>{
+    const report=await scanWorkerBundle(root);
+    assert.equal(report.verdict,'NOT_DETECTED_IN_COVERED_BUNDLE');
+    assert.equal(report.forwardingCovered.length,2);
+  });
+});
+test('side effects, external imports, missing targets and cyclic forwarding remain uncovered',async()=>{
+  await withBundle({'entry.js':bytes,'entry.js.map':map(['src/entry.ts']),'external.js':'export * from "picomatch";','missing.js':'export * from "./missing-target.js";','effect.js':'import X from "./entry.js"; X(); export {X};','cycle1.js':'export * from "./cycle2.js";','cycle2.js':'export * from "./cycle1.js";'},async root=>{
+    const report=await scanWorkerBundle(root);
+    assert.equal(report.verdict,'INCONCLUSIVE');
+    assert.equal(report.uncovered.length,5);
+  });
+});

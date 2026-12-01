@@ -33,8 +33,10 @@ test("schema readiness never shares pending request I/O or locks the read-only m
   assert.match(gate,/schemaReadinessGate\(getRequest\(\), async/);
   assert.doesNotMatch(dbServer,/__hyperdriveMigrationReady__/);
   assert.doesNotMatch(gate,/pg_advisory|client\.query\("BEGIN"|client\.query\("COMMIT"/);
-  assert.match(gate,/connectionTimeoutMillis:3_500/);
-  assert.match(gate,/query_timeout:10_000/);
+  assert.match(gate,/readMigrationLedgerWithRetry\(async/);
+  assert.match(gate,/connectionTimeoutMillis:2_000/);
+  assert.match(gate,/query_timeout:4_000/);
+  assert.match(gate,/finally\s*\{\s*await timeStage\("db.close", \(\) => client\.end\(\)\)/);
   assert.match(gate,/select name from _migrations/);
 });
 

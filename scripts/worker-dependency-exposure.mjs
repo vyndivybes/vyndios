@@ -5,12 +5,36 @@
  */
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const workerJs = /\.(?:js|mjs|cjs)$/i;
 const workerMap = /\.(?:js|mjs|cjs)\.map$/i;
 const vulnerableModule = /(?:^|[/\\])picomatch(?:[/\\]|$|@)/i;
+
+// A generated forwarding chunk contains no executable body beyond ESM linkage.
+// Prove the grammar with the TypeScript parser, not filenames or size.
+function forwardingTargets(code,file,scriptSet) {
+  if(code.length>4096) return null;
+  const parsed=ts.createSourceFile(file,code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  if(parsed.parseDiagnostics.length || !parsed.statements.length) return null;
+  const targets=new Set();
+  for(const stmt of parsed.statements) {
+    if(!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) return null;
+    if(stmt.attributes || stmt.assertClause || stmt.isTypeOnly) return null;
+    const spec=stmt.moduleSpecifier;
+    if(!spec) {
+      if(!ts.isExportDeclaration(stmt) || !stmt.exportClause || !ts.isNamedExports(stmt.exportClause)) return null;
+      continue;
+    }
+    if(!ts.isStringLiteral(spec) || !/^\.\.?\//.test(spec.text) || /[?#\\\\]/.test(spec.text)) return null;
+    const target=resolve(dirname(file),spec.text);
+    if(!scriptSet.has(target) || target===file) return null;
+    targets.add(target);
+  }
+  return targets.size ? [...targets] : null;
+}
 
 async function walk(dir) {
   let entries;
@@ -37,7 +61,10 @@ export async function scanWorkerBundle(repositoryRoot = process.cwd(), {requireM
   const scripts = files.filter(f => workerJs.test(f));
   const maps = files.filter(f => workerMap.test(f));
   const mapSet = new Set(maps);
-  const uncovered = [];
+  let uncovered = [];
+  const proven = new Set();
+  const scriptSet = new Set(scripts);
+  const forwardingCovered=[];
   const invalidProvenance = [];
   const moduleCovered = [];
   let manifest=null;
@@ -81,10 +108,27 @@ export async function scanWorkerBundle(repositoryRoot = process.cwd(), {requireM
         if(moduleProof) moduleCovered.push(name);
       }
     }
-    if(!mapSet.has(file+'.map') && !moduleProof) uncovered.push(name);
+    if(mapSet.has(file+'.map') || moduleProof) proven.add(file);
+    else uncovered.push(file);
   }
+  // Transitive closure: no cyclic or unresolved forwarding chain earns coverage.
+  let progress=true;
+  while(progress) {
+    progress=false;
+    const remaining=[];
+    for(const file of uncovered) {
+      const targets=forwardingTargets(await readFile(file,'utf8'),file,scriptSet);
+      if(targets && targets.every(target=>proven.has(target))) {
+        proven.add(file);
+        forwardingCovered.push(relative(output,file).replaceAll('\\\\','/'));
+        progress=true;
+      } else remaining.push(file);
+    }
+    uncovered=remaining;
+  }
+  uncovered=uncovered.map(file=>relative(output,file).replaceAll('\\\\','/'));
   const verdict = matches.length ? 'PRESENT' : !scripts.length || invalidMaps.length || invalidProvenance.length || uncovered.length ? 'INCONCLUSIVE' : 'NOT_DETECTED_IN_COVERED_BUNDLE';
-  return { verdict, jsCount: scripts.length, mapCount: maps.length, uncovered, invalidMaps, invalidProvenance, moduleCoveredCount:moduleCovered.length, matches };
+  return { verdict, jsCount: scripts.length, mapCount: maps.length, uncovered, invalidMaps, invalidProvenance, moduleCoveredCount:moduleCovered.length, forwardingCovered, matches };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

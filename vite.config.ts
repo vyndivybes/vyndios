@@ -134,6 +134,8 @@ function authPopupPlugin(): Plugin {
 }
 
 export default defineConfig(() => ({
+    // Qualification only; do not expose additional source maps in deployed builds.
+    ...(process.env.VYNDI_WORKER_PROVENANCE === "1" ? { build: { sourcemap: "hidden" as const } } : {}),
     server: {
       host: "0.0.0.0",
       port: 8080,

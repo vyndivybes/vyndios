@@ -1,5 +1,6 @@
 import { timeStage } from "./request-timing.server";
 import { createRequestReadinessGate } from "./request-readiness";
+import { readMigrationLedgerWithRetry } from "./migration-ledger-retry";
 import { getRequest } from "@tanstack/react-start/server";
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
 import { expectedRuntimeMigrationNames, planRuntimeSchemaMigrations } from "./runtime-schema-migrations";
@@ -85,44 +86,45 @@ async function checkHyperdriveSchemaReady(transport: PostgresTransport):Promise<
   // A canceled Worker request can leave its I/O promise unsettled. Never make
   // another request await it. Only completed validation is cached globally.
   await schemaReadinessGate(getRequest(), async () => {
-    const { Client }=await import("pg");
-    const client=new Client({
-      connectionString:transport.connectionString,
-      connectionTimeoutMillis:3_500,
-      query_timeout:10_000,
-    });
-    try{
-      try{
-        await timeStage("db.connect", () => client.connect());
-      }catch(error){
-        throw new RuntimeSchemaMigrationError({stage:"connect",sqlState:sqlStateOf(error),cause:error});
-      }
-      let appliedRows:{rows:Array<{name:string}>};
-      try{
-        appliedRows=await timeStage("db.query", () => client.query<{name:string}>("select name from _migrations"));
-      }catch(error){
-        throw new RuntimeSchemaMigrationError({stage:"bootstrap",sqlState:sqlStateOf(error),cause:error});
-      }
-      const plan=planRuntimeSchemaMigrations({
-        transportSource:"hyperdrive",
-        migrations:bundledMigrations,
-        applied:appliedRows.rows.map((row)=>row.name),
+    const appliedRows=await readMigrationLedgerWithRetry(async () => {
+      const { Client }=await import("pg");
+      const client=new Client({
+        connectionString:transport.connectionString,
+        connectionTimeoutMillis:2_000,
+        query_timeout:4_000,
       });
-      if(plan.blocked.length){
-        throw new RuntimeSchemaMigrationError({
-          stage:"apply",migrationName:plan.blocked[0]?.name??null,sqlState:"DESTRUCTIVE_MIGRATION_BLOCKED",
-          cause:new Error("Runtime schema parity found a destructive pending migration; owner migration is required."),
-        });
+      try{
+        try{
+          await timeStage("db.connect", () => client.connect());
+        }catch(error){
+          throw new RuntimeSchemaMigrationError({stage:"connect",sqlState:sqlStateOf(error),cause:error});
+        }
+        try{
+          return await timeStage("db.query", () => client.query<{name:string}>("select name from _migrations"));
+        }catch(error){
+          throw new RuntimeSchemaMigrationError({stage:"bootstrap",sqlState:sqlStateOf(error),cause:error});
+        }
+      }finally{
+        await timeStage("db.close", () => client.end()).catch(()=>undefined);
       }
-      if(plan.pending.length){
-        throw new RuntimeSchemaMigrationError({
-          stage:"apply",migrationName:plan.pending[0]?.name??null,sqlState:"SCHEMA_LAG",
-          cause:new Error("Runtime schema parity is lagging by "+plan.pending.length+
-            " migration(s); apply migrations with the database owner before serving traffic."),
-        });
-      }
-    }finally{
-      await timeStage("db.close", () => client.end()).catch(()=>undefined);
+    });
+    const plan=planRuntimeSchemaMigrations({
+      transportSource:"hyperdrive",
+      migrations:bundledMigrations,
+      applied:appliedRows.rows.map((row)=>row.name),
+    });
+    if(plan.blocked.length){
+      throw new RuntimeSchemaMigrationError({
+        stage:"apply",migrationName:plan.blocked[0]?.name??null,sqlState:"DESTRUCTIVE_MIGRATION_BLOCKED",
+        cause:new Error("Runtime schema parity found a destructive pending migration; owner migration is required."),
+      });
+    }
+    if(plan.pending.length){
+      throw new RuntimeSchemaMigrationError({
+        stage:"apply",migrationName:plan.pending[0]?.name??null,sqlState:"SCHEMA_LAG",
+        cause:new Error("Runtime schema parity is lagging by "+plan.pending.length+
+          " migration(s); apply migrations with the database owner before serving traffic."),
+      });
     }
   });
 }
