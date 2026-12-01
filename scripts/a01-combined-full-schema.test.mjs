@@ -4,6 +4,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { pendingMigrations } from './migration-plan.mjs';
 import { seedCapabilityFixture } from './capability-test-fixture.mjs';
 import pg from 'pg';
+import {generateKeyPairSync,sign,randomUUID} from 'node:crypto';
+import {digest,verifyPageSet} from './fixtures/a01-candidate/signed-page-proof.mjs';
 
 const dsn=process.env.A01_TEST_DATABASE_URL;
 assert.ok(dsn,'Disposable PostgreSQL fixture required');
@@ -145,6 +147,53 @@ test('current full schema + both unreleased A01 candidates, no business changes 
   await db.query("INSERT INTO "+schema+".a01_membership_events(tenant_id,principal_id,event_type,evidence_digest,approved_by) VALUES ('tenant_full_alpha','a01_full_alpha','REVOKE',$1,'fixture-checker')",[h]);
   assert.deepEqual(await observe('a01_full_alpha','tenant_full_alpha'),[]);
   assert.deepEqual(await observe('a01_full_beta','tenant_full_alpha'),[beta]);
+ });
+
+ await t.test('137 actual synthetic sales orders: signed keyset pages reject scope, tampering, gaps and revision drift',async()=>{
+  const source='SYNTHETIC-PAGINATION-ONLY';
+  for(const [prefix,count] of [['A01-PAGE-A-',137],['A01-PAGE-B-',3]]){
+   for(let i=1;i<=count;i++){
+    const id=prefix+String(i).padStart(4,'0');
+    await db.query("select * from save_vyndi_sales_order($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14)",[id,6,'aluminium',1,1.25,'direct','confirmed','core','core-tiagra','TEST ONLY pagination',JSON.stringify({}),source,'cap-test-maker','operations']);
+   }
+  }
+  const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const wrap=p=>{const body=JSON.stringify(p);return {body,signature:sign('sha256',Buffer.from(body),{key:keys.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')}};
+  const readVersion=async()=> (await db.query("SELECT generation_id,revision::text FROM vyndi_vaos_authority.source_revision WHERE source_key='A01_ONTOLOGY_V1'")).rows[0];
+  // Fixture-only scope, NOT a production tenant membership or VAOS signing key.
+  const pattern='A01-PAGE-A-%';
+  const context={tenant:'fixture-alpha',query:'fixture-sales-orders-v1',nonce:randomUUID(),sourceSha:process.env.GITHUB_SHA||'local-fixture',...await readVersion()};
+  const complete=(await db.query("SELECT id,revision,status FROM public.vyndi_sales_orders WHERE id LIKE $1 ORDER BY id COLLATE \"C\"",[pattern])).rows;
+  assert.equal(complete.length,137);
+  const expected={context,count:complete.length,sourceDigest:digest(complete)};
+  let after=null;
+  const pages=[];
+  while(true){
+   assert.deepEqual(await readVersion(),{generation_id:context.generation_id,revision:context.revision});
+   const window=(await db.query("SELECT id,revision,status FROM public.vyndi_sales_orders WHERE id LIKE $1 AND ($2::text IS NULL OR id COLLATE \"C\" > $2 COLLATE \"C\") ORDER BY id COLLATE \"C\" LIMIT 101",[pattern,after])).rows;
+   const records=window.slice(0,100),hasMore=window.length>100;
+   const next=hasMore?records.at(-1).id:null;
+   pages.push(wrap({context,count:expected.count,sourceDigest:expected.sourceDigest,page:pages.length,after,records,hasMore,next,sourceCompletenessVerified:false,productionWriteAuthorized:false}));
+   if(!hasMore)break;
+   after=next;
+  }
+  assert.equal(pages.length,2);
+  assert.deepEqual(pages.map(p=>JSON.parse(p.body).records.length),[100,37]);
+  assert.deepEqual(verifyPageSet(pages,expected,keys.publicKey),{pageSetVerified:true,count:137,sourceCompletenessVerified:false,productionWriteAuthorized:false});
+  const modify=(index,fn)=>pages.map((p,i)=>i===index?wrap(fn(JSON.parse(p.body))):p);
+  assert.throws(()=>verifyPageSet(pages.slice(0,1),expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet([...pages].reverse(),expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet([pages[0],pages[0]],expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet(modify(1,p=>({...p,context:{...p.context,tenant:'fixture-beta'}})),expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet(modify(1,p=>({...p,records:p.records.slice(1)})),expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet(modify(1,p=>({...p,records:[...p.records.slice(0,-1),{...p.records.at(-1),status:'tampered'}]})),expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet([{...pages[0],body:pages[0].body+' '},pages[1]],expected,keys.publicKey));
+  assert.throws(()=>verifyPageSet(pages,{...expected,context:{...context,nonce:randomUUID()}},keys.publicKey));
+  assert.throws(()=>verifyPageSet(pages,expected,generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey));
+  await db.query("UPDATE public.vyndi_sales_orders SET id=id WHERE id='A01-PAGE-A-0001'");
+  const changed=await readVersion();
+  assert.ok(BigInt(changed.revision)>BigInt(context.revision));
+  assert.throws(()=>verifyPageSet(pages,{...expected,context:{...context,...changed}},keys.publicKey));
  });
 
 });
