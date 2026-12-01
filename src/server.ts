@@ -7,5 +7,13 @@ const fetch = createStartHandler(defineHandlerCallback((ctx) =>
 ));
 
 export default createServerEntry({
-  fetch: (request, options) => traceRequest(request, async () => fetch(request, options)),
+  fetch: (request, options) => traceRequest(request, async () => {
+    const response = await fetch(request, options);
+    // Deny browser camera access throughout VYNDI OS, including embedded contexts.
+    const secured = new Response(response.body, response);
+    const existing = secured.headers.get("Permissions-Policy") ?? "";
+    const directives = existing.split(",").map((value) => value.trim()).filter((value) => value && !/^camera\s*=/i.test(value));
+    secured.headers.set("Permissions-Policy", [...directives, "camera=()"].join(", "));
+    return secured;
+  }),
 });
