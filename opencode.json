@@ -1,0 +1,31 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "chrome-devtools": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "chrome-devtools-mcp@1.13.0",
+        "--isolated",
+        "--no-usage-statistics",
+        "--no-performance-crux"
+      ],
+      "enabled": true
+    },
+    "stitch": {
+      "type": "remote",
+      "url": "{env:STITCH_MCP_URL}",
+      "enabled": false
+    },
+    "plannotator": {
+      "type": "local",
+      "command": [
+        "plannotator",
+        "inbox",
+        "mcp"
+      ],
+      "enabled": false
+    }
+  }
+}

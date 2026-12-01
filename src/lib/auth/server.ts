@@ -1,10 +1,12 @@
 import { betterAuth } from "better-auth";
+import { oauthProvider } from "@better-auth/oauth-provider";
 import { createAuthMiddleware } from "better-auth/api";
-import { bearer, genericOAuth } from "better-auth/plugins";
+import { bearer, genericOAuth, jwt } from "better-auth/plugins";
 import { getCookie } from "@tanstack/react-start/server";
 import { randomBytes } from "node:crypto";
 import { ensureDbReady, getPglite } from "../db";
 import { emailAndPasswordEnabled } from "./email-password";
+import { sendFounderEmailVerification } from "./verification-email.mjs";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { grokAccountSubject } from "./provider-subject";
 import { GROK_PROVIDERS } from "./providers";
@@ -20,6 +22,8 @@ import { resolvePostgresTransport } from "../postgres-runtime";
 import { AUTH_TRUSTED_ORIGINS, resolveAuthBaseURL, resolveAuthSecret } from "./runtime-config";
 import { excessActiveSessionTokens } from "./session-concurrency";
 import { VYNDI_SESSION_POLICY } from "./session-policy";
+import { founderOidcProviderOptions } from "./founder-oidc-provider.mjs";
+import { readProductionJwks } from "./production-jwks-reader.mjs";
 import { emitOperationalEvent } from "../observability/server";
 import { classifyAuthFailure } from "./safe-error-diagnostic";
 
@@ -228,6 +232,8 @@ const grokOAuthPlugin = authConfigured
     })
   : null;
 
+const founderOidcOptions = founderOidcProviderOptions(process.env);
+
 export const auth = betterAuth({
   baseURL,
   secret: authSecret,
@@ -244,6 +250,24 @@ export const auth = betterAuth({
   },
 
   session: VYNDI_SESSION_POLICY,
+  // The OAuth provider includes a JWT plugin. Never expose raw browser JWT
+  // issuance at /token when OAuth2.1 /oauth2/token is the only valid path.
+  ...(founderOidcOptions ? { disabledPaths: ["/token"] } : {}),
+
+  // Founder-only zero-cost Cloudflare Email Service sender. Never mark email
+  // verified from an administrator flag, chat approval or successful sign-in.
+  // Better Auth owns the one-time verification token and database transition.
+  // Delivery fails closed until an owner-approved Worker send_email binding
+  // is configured; do not lock out existing unverified users before it works.
+  emailVerification: {
+    sendVerificationEmail: async ({ user, url }) => {
+      await sendFounderEmailVerification({ user, url });
+    },
+    sendOnSignUp: false,
+    sendOnSignIn: false,
+    autoSignInAfterVerification: false,
+    expiresIn: 15 * 60,
+  },
 
   // Better Auth's internal error logger often receives the underlying adapter
   // cause, while getSession exposes only a generic Error. Never log the raw
@@ -305,6 +329,21 @@ export const auth = betterAuth({
 
   plugins: [
     gateIdentitySessions(),
+    ...(founderOidcOptions ? [
+      jwt({
+        disableSettingJwtHeader:true,
+        adapter:{
+          getJwks:async()=>{
+            // Use the same read-only SQL transport as production auth schema checks.
+            // Avoid adapter findMany's misleading empty keyring under request-scoped Workers.
+            const {getSqlServer}=await import("../db.server.ts");
+            const sql=await getSqlServer();
+            return readProductionJwks((statement,params)=>sql.query(statement,params));
+          },
+        },
+      }),
+      oauthProvider(founderOidcOptions),
+    ] : []),
     ...(grokOAuthPlugin ? [grokOAuthPlugin] : []),
     bearer(),
   ],
