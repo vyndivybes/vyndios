@@ -47,6 +47,64 @@ test('current full schema + both unreleased A01 candidates, no business changes 
  }finally{await db.query('ROLLBACK');}
  assert.equal(await revision(),0);
  assert.deepEqual(await snapshot(),before);
+
+ await t.test('real-schema concurrent writes serialize, abort and keep pinned reads coherent',async()=>{
+  const connect=async()=>{
+   const c=new pg.Client({connectionString:dsn,statement_timeout:8000,connectionTimeoutMillis:3000});
+   await c.connect();return c;
+  };
+  const a=await connect(),b=await connect();
+  const update=(c,id,actor)=>c.query("UPDATE public.epr_production_job_cards SET updated_by=$2 WHERE id=$1",[id,actor]);
+  const probe=async c=>(await c.query("SELECT revision::text AS revision,(SELECT updated_by FROM public.epr_production_job_cards WHERE id='CAP-TEST-CARD-1') AS actor1,(SELECT updated_by FROM public.epr_production_job_cards WHERE id='CAP-TEST-CARD-2') AS actor2,(SELECT updated_by FROM public.epr_production_job_cards WHERE id='CAP-TEST-CARD-3') AS actor3 FROM vyndi_vaos_authority.source_revision")).rows[0];
+  const waitBlocked=async()=>{
+   for(let i=0;i<60;i++){
+    if((await db.query("SELECT pg_blocking_pids($1::int) AS blockers",[b.processID])).rows[0].blockers.includes(a.processID))return;
+    await new Promise(resolve=>setTimeout(resolve,50));
+   }
+   throw Error('Second real-schema writer did not wait on the source revision transaction');
+  };
+  let pending;
+  try{
+   const start=await probe(db);
+   await a.query('BEGIN');
+   await update(a,'CAP-TEST-CARD-1','a01-synthetic-writer-a');
+   await b.query('BEGIN');
+   pending=update(b,'CAP-TEST-CARD-2','a01-synthetic-writer-b').then(value=>({value}),error=>({error}));
+   await waitBlocked();
+   assert.deepEqual(await probe(db),start,'uncommitted business data and revision must remain invisible');
+   await a.query('COMMIT');
+   const first=await probe(db);
+   assert.equal(BigInt(first.revision),BigInt(start.revision)+1n);
+   assert.equal(first.actor1,'a01-synthetic-writer-a');
+   assert.equal(first.actor2,start.actor2);
+   const second=await pending;
+   if(second.error)throw second.error;
+   await b.query('COMMIT');
+   const committed=await probe(db);
+   assert.equal(BigInt(committed.revision),BigInt(first.revision)+1n);
+   assert.equal(committed.actor2,'a01-synthetic-writer-b');
+   await a.query('BEGIN');
+   await update(a,'CAP-TEST-CARD-3','a01-synthetic-abort');
+   await b.query('BEGIN');
+   await b.query("SET LOCAL lock_timeout='125ms'");
+   await assert.rejects(update(b,'CAP-TEST-CARD-2','a01-synthetic-timeout'),e=>e.code==='55P03');
+   await b.query('ROLLBACK');
+   await a.query('ROLLBACK');
+   assert.deepEqual(await probe(db),committed,'aborted and timed-out writes must not publish business data or revision');
+   await a.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+   const pinned=await probe(a);
+   await update(b,'CAP-TEST-CARD-3','a01-synthetic-new-commit');
+   assert.deepEqual(await probe(a),pinned,'pinned business rows and revision must remain coherent');
+   const fresh=await probe(db);
+   assert.equal(BigInt(fresh.revision),BigInt(pinned.revision)+1n);
+   assert.equal(fresh.actor3,'a01-synthetic-new-commit');
+  }finally{
+   await a.query('ROLLBACK').catch(()=>{});
+   if(pending)await pending;
+   await b.query('ROLLBACK').catch(()=>{});
+   await Promise.allSettled([a.end(),b.end()]);
+  }
+ });
  const lines=await db.query("SELECT count(*)::int n FROM vyndi_a01_tenant_candidate.a01_reservation_tenant_lineage_candidate WHERE source_authority_verified OR production_write_authorized");
  assert.equal(lines.rows[0].n,0);
  const atp=await db.query("SELECT count(*)::int n FROM vyndi_vaos_authority.inventory_atp_hold_candidate WHERE source_completeness_verified OR action_authorized OR production_write_authorized");
@@ -62,4 +120,31 @@ test('current full schema + both unreleased A01 candidates, no business changes 
  await db.query("INSERT INTO vyndi_a01_tenant_candidate.company_candidates(tenant_id,legal_label) VALUES ('tenant_fixture','Synthetic')");
  await assert.rejects(db.query("INSERT INTO vyndi_a01_tenant_candidate.actor_memberships(tenant_id,db_role,membership_state,approval_sha256) VALUES ('tenant_fixture','a01_combined_untrusted','approved',NULL)"),e=>e.code==='23514');
  await assert.rejects(db.query("INSERT INTO vyndi_a01_tenant_candidate.source_ownership_candidates(tenant_id,entity_type,entity_id,attribution_state,provenance_sha256) VALUES ('tenant_fixture','inventory_ledger','fixture','observed',NULL)"),e=>e.code==='23514');
+ await t.test('full-schema two-tenant read isolation and immediate revocation',async()=>{
+  const schema='vyndi_a01_tenant_candidate',h='a'.repeat(64);
+  await db.query("CREATE ROLE a01_full_alpha NOLOGIN NOSUPERUSER NOBYPASSRLS; CREATE ROLE a01_full_beta NOLOGIN NOSUPERUSER NOBYPASSRLS");
+  for(const [tenant,role,id] of [['tenant_full_alpha','a01_full_alpha','same-sku-alpha'],['tenant_full_beta','a01_full_beta','same-sku-beta']]){
+   await db.query("INSERT INTO "+schema+".company_candidates(tenant_id,legal_label) VALUES ($1,'Synthetic tenant')",[tenant]);
+   await db.query("INSERT INTO "+schema+".actor_memberships(tenant_id,db_role,membership_state,approval_sha256) VALUES ($1,$2,'approved',$3)",[tenant,role,h]);
+   await db.query("INSERT INTO "+schema+".source_ownership_candidates(tenant_id,entity_type,entity_id,attribution_state,provenance_sha256) VALUES ($1,'inventory_ledger',$2,'observed',$3)",[tenant,id,h]);
+   await db.query("INSERT INTO "+schema+".a01_membership_events(tenant_id,principal_id,event_type,evidence_digest,approved_by) VALUES ($1,$2,'GRANT',$3,'fixture-checker')",[tenant,role,h]);
+  }
+  await db.query("GRANT USAGE ON SCHEMA "+schema+" TO a01_full_alpha,a01_full_beta; GRANT SELECT ON "+schema+".actor_memberships,"+schema+".source_ownership_candidates,"+schema+".visible_ownership_candidates,"+schema+".a01_membership_events TO a01_full_alpha,a01_full_beta");
+  const observe=async(role,forged)=>{
+   await db.query('SET ROLE '+role);
+   try{
+    await db.query("SELECT set_config('app.tenant_id',$1,false)",[forged]);
+    await assert.rejects(db.query("UPDATE "+schema+".actor_memberships SET membership_state='approved'"),e=>e.code==='42501');
+    return (await db.query("SELECT tenant_id,entity_id,source_completeness_verified,business_write_authorized FROM "+schema+".visible_ownership_candidates ORDER BY entity_id")).rows;
+   }finally{await db.query('RESET ROLE');}
+  };
+  const alpha={tenant_id:'tenant_full_alpha',entity_id:'same-sku-alpha',source_completeness_verified:false,business_write_authorized:false};
+  const beta={tenant_id:'tenant_full_beta',entity_id:'same-sku-beta',source_completeness_verified:false,business_write_authorized:false};
+  assert.deepEqual(await observe('a01_full_alpha','tenant_full_beta'),[alpha]);
+  assert.deepEqual(await observe('a01_full_beta','tenant_full_alpha'),[beta]);
+  await db.query("INSERT INTO "+schema+".a01_membership_events(tenant_id,principal_id,event_type,evidence_digest,approved_by) VALUES ('tenant_full_alpha','a01_full_alpha','REVOKE',$1,'fixture-checker')",[h]);
+  assert.deepEqual(await observe('a01_full_alpha','tenant_full_alpha'),[]);
+  assert.deepEqual(await observe('a01_full_beta','tenant_full_alpha'),[beta]);
+ });
+
 });
