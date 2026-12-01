@@ -64,7 +64,7 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq age rclone
           age --version
-          rclone version | head -1
+          rclone version
       - name: Check target Google Drive folder access
         shell: bash
         run: |
