@@ -49,8 +49,10 @@ test("U06: VYNDI OS denies camera permissions at the server and rejects new came
   const server = read("src/server.ts");
   const api = read("src/routes/api/scan/evidence.ts");
   const component = read("src/components/ibpe-copilot.tsx");
-  assert.match(server, /permissions-policy/i);
-  assert.match(server, /camera=\(\)/);
+  const policy = read("src/lib/camera-permission-policy.mjs");
+  assert.match(server, /denyCameraPermission\(response\)/);
+  assert.match(policy, /permissions-policy/i);
+  assert.match(policy, /camera=\(\)/);
   assert.match(api, /SOURCE_KINDS = new Set\(\["document_scan", "file_upload"\]\)/);
   assert.match(api, /!SOURCE_KINDS.has\(sourceKind\)/);
   assert.doesNotMatch(component, /getUserMedia|getDisplayMedia|capture=|<video/);
