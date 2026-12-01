@@ -204,6 +204,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Individual synthetic CA software smoke
+        run: npm run test:ca:individual-smoke
+
       - name: Cloudflare production bundle
         run: npm run build:bundle
 
