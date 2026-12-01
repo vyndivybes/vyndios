@@ -5,6 +5,9 @@ on:
     paths:
       - 'scripts/backup-export-witness.psql'
       - 'scripts/backup-export-witness-fixture.sh'
+      - 'scripts/backup-restore-least-privilege.sql'
+      - '.github/workflows/google-drive-books-backup.yml'
+      - '.github/workflows/vyndi-backup-restore-qualification.yml'
       - '.github/workflows/backup-snapshot-witness-qualification.yml'
 permissions:
   contents: read

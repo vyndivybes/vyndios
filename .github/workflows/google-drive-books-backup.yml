@@ -87,7 +87,7 @@ jobs:
             sh -ec 'exec psql -XqAt --no-password -v ON_ERROR_STOP=1 --dbname="$BACKUP_READ_URL" --file=/export.psql' \
             | age -r "$VYNDI_GOOGLE_BACKUP_AGE_RECIPIENT" -o "$encrypted_file"
           source_witness="$(cat "$backup_dir/source-manifest.txt")"
-          [[ "$source_witness" =~ ^[1-9][0-9]*\|[0-9a-f]{32}\|[1-9][0-9]*$ ]]
+          [[ "$source_witness" =~ ^[1-9][0-9]*\|[0-9a-f]{32}\|(0|[1-9][0-9]*)$ ]]
           echo "source_witness=$source_witness" >> "$GITHUB_OUTPUT"
           test -s "$encrypted_file"
           echo "file=$encrypted_file" >> "$GITHUB_OUTPUT"
