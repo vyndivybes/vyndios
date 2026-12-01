@@ -1,4 +1,9 @@
 import { createOntologyReadReceipt } from "@/lib/vaos-ontology-read-receipt";
+import {VAOS_WIP_ATOMIC_SOURCE_SQL, assertVaosWipSource} from "@/lib/vaos-wip-source-read.mjs";
+import {validateInternalDraftWrite, VAOS_INTERNAL_DRAFT_ACTION} from "@/lib/vaos-internal-draft-write";
+import { readManagingDirectorIdentityEvidence } from "@/lib/vaos-md-identity-read.mjs";
+import { readVaosIsolationDiagnostics } from "@/lib/vaos-isolation-diagnostics.mjs";
+import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource} from "@/lib/vaos-single-venture-source-guard";
 import { createFileRoute } from "@tanstack/react-router";
 import { getSql } from "@/lib/db";
 import {readEnterpriseBi} from "@/lib/vaos-enterprise-bi-read";
@@ -22,6 +27,8 @@ const READ_ACTIONS = new Set([
   "PROCUREMENT.OBSERVE_SHORTAGE",
   "PROCUREMENT.OBSERVE_OPEN_POS",
   "INVENTORY.OBSERVE_STOCK",
+  "INVENTORY.OBSERVE_ISOLATION_DIAGNOSTICS",
+  "GOVERNANCE.OBSERVE_MD_IDENTITY",
   "PRODUCTION.OBSERVE_WIP",
   "MAINTENANCE.OBSERVE_ASSET",
   "FINANCE.OBSERVE_LEDGER",
@@ -38,6 +45,8 @@ const EXPECTED_EMPLOYEE: Record<string, string> = {
   "PROCUREMENT.OBSERVE_SHORTAGE": "procurement",
   "PROCUREMENT.OBSERVE_OPEN_POS": "procurement",
   "INVENTORY.OBSERVE_STOCK": "inventory",
+  "INVENTORY.OBSERVE_ISOLATION_DIAGNOSTICS": "inventory",
+  "GOVERNANCE.OBSERVE_MD_IDENTITY": "people",
   "PRODUCTION.OBSERVE_WIP": "production",
   "MAINTENANCE.OBSERVE_ASSET": "maintenance",
   "FINANCE.OBSERVE_LEDGER": "finance",
@@ -54,6 +63,8 @@ const SOURCE_AUTHORITY: Record<string, string> = {
   "PROCUREMENT.OBSERVE_SHORTAGE": "getConfiguredDemandShortages",
   "PROCUREMENT.OBSERVE_OPEN_POS": "listOpenPurchaseOrders",
   "INVENTORY.OBSERVE_STOCK": "getAuthoritativeInventory",
+  "INVENTORY.OBSERVE_ISOLATION_DIAGNOSTICS": "getInventoryIsolationDiagnostics",
+  "GOVERNANCE.OBSERVE_MD_IDENTITY": "readManagingDirectorIdentityEvidence",
   "PRODUCTION.OBSERVE_WIP": "getProductionJobCards",
   "MAINTENANCE.OBSERVE_ASSET": "getAssetMaintenanceState",
   "FINANCE.OBSERVE_LEDGER": "getAccountingWorkbench",
@@ -114,8 +125,8 @@ async function executeRead(
 
   if (actionType === "PROCUREMENT.OBSERVE_SHORTAGE") {
     // One statement gives the bounded page and source count the same SQL snapshot.
-    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string}>(
-      `WITH eligible AS MATERIALIZED (
+    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number}>(
+      `WITH ${A01_SINGLE_VENTURE_GUARD_CTE}, eligible AS MATERIALIZED (
          SELECT job_card_id,job_card_line_id,sales_order_id,product_label,variant_id,
                 units,due_month,sku,category,item,required_quantity,
                 physical_quantity AS available_quantity,reserved_quantity,
@@ -128,17 +139,26 @@ async function executeRead(
        )
        SELECT (SELECT count(*)::integer FROM eligible) AS source_count,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.due_month,p.shortage_quantity DESC,p.sku,p.job_card_line_id),'[]'::jsonb) FROM page p) AS records,
+              (SELECT venture_count FROM venture_guard) AS venture_count,
+              (SELECT encode(sha256(convert_to(
+                   coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.due_month,e.shortage_quantity DESC,e.sku,e.job_card_line_id),
+                     '[]'::jsonb)::text,'UTF8')),'hex')
+                 FROM eligible e) AS scope_fingerprint,
+              pg_current_snapshot()::text AS source_mvcc_snapshot,
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
+    assertSingleVentureSource(snapshot?.venture_count);
     if (!snapshot || !Array.isArray(snapshot.records)) throw Error("VYNDI_ONTOLOGY_SHORTAGE_SOURCE_INVALID");
     return createOntologyReadReceipt({sourceKind:"shortages",records:snapshot.records,
-      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString()});
+      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
+      sourceScopeFingerprint:snapshot.scope_fingerprint,
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
   }
 
   if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {
     // One SQL snapshot: deterministic bounded page and exact scoped row count.
-    const [snapshot] = await sql.query<{source_count:number;records:unknown[];extracted_at:string}>(
+    const [snapshot] = await sql.query<{source_count:number;records:unknown[];extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string}>(
       `WITH eligible AS MATERIALIZED (
          SELECT p.id,p.supplier_id,p.source_action_id,p.requirement_month,p.sku,p.unit,
                 p.quantity,p.unit_price_inr,p.order_date,p.expected_receipt_on,
@@ -151,22 +171,29 @@ async function executeRead(
            FROM vyndi_purchase_orders p
            LEFT JOIN epr_production_job_cards j ON j.id=p.job_card_id
            LEFT JOIN vyndi_sales_orders s ON s.id=j.sales_order_id
-          WHERE p.status IN ('draft','pending_approval','approved','issued','partially_received')
+          WHERE p.status IN ('draft','pending_approval','approved','issued','part_received')
        ), page AS (
          SELECT * FROM eligible ORDER BY updated_at DESC,id LIMIT $1
        )
        SELECT (SELECT count(*)::integer FROM eligible) AS source_count,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.updated_at DESC,p.id),'[]'::jsonb) FROM page p) AS records,
+              (SELECT encode(sha256(convert_to(
+                   coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.updated_at DESC,e.id),
+                     '[]'::jsonb)::text,'UTF8')),'hex')
+                 FROM eligible e) AS scope_fingerprint,
+              pg_current_snapshot()::text AS source_mvcc_snapshot,
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
     if (!snapshot || !Array.isArray(snapshot.records)) throw Error("VYNDI_ONTOLOGY_PO_SOURCE_INVALID");
     return createOntologyReadReceipt({sourceKind:"purchaseOrders",records:snapshot.records,
-      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString()});
+      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
+      sourceScopeFingerprint:snapshot.scope_fingerprint,
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
   }
   if (actionType === "INVENTORY.OBSERVE_STOCK") {
-    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string}>(
-      `WITH eligible AS MATERIALIZED (
+    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number}>(
+      `WITH ${A01_SINGLE_VENTURE_GUARD_CTE}, eligible AS MATERIALIZED (
          SELECT sku,unit,quantity_balance,inventory_value_inr,weighted_average_cost_inr,
                 first_movement_at,last_movement_at FROM vyndi_inventory_balance
        ), page AS (
@@ -174,19 +201,48 @@ async function executeRead(
        )
        SELECT (SELECT count(*)::integer FROM eligible) AS source_count,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.sku,p.unit),'[]'::jsonb) FROM page p) AS records,
+              (SELECT venture_count FROM venture_guard) AS venture_count,
+              (SELECT encode(sha256(convert_to(
+                   coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.sku,e.unit),
+                     '[]'::jsonb)::text,'UTF8')),'hex')
+                 FROM eligible e) AS scope_fingerprint,
+              pg_current_snapshot()::text AS source_mvcc_snapshot,
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
+    assertSingleVentureSource(snapshot?.venture_count);
     if (!snapshot || !Array.isArray(snapshot.records)) throw Error("VYNDI_ONTOLOGY_INVENTORY_SOURCE_INVALID");
     return createOntologyReadReceipt({sourceKind:"inventory",records:snapshot.records,
-      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString()});
+      sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
+      sourceScopeFingerprint:snapshot.scope_fingerprint,
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
   }
+  if (actionType === "GOVERNANCE.OBSERVE_MD_IDENTITY") {
+    // Existing service-signed P-256 and DB replay nonce are verified at route
+    // boundary; no caller-selected email or tenant or interactive login.
+    if(Object.keys(input).some(key=>key!=="limit"))
+      throw Error("VYNDI_MD_IDENTITY_SCOPE_FORBIDDEN");
+    return readManagingDirectorIdentityEvidence({sql});
+  }
+  if (actionType === "INVENTORY.OBSERVE_ISOLATION_DIAGNOSTICS") {
+    // Signed, nonce-claimed, employee-bound, read-only aggregate HOLD only.
+    // Never permit a client-selected venture, tenant, principal or source.
+    if (Object.keys(input).some(key => key !== "limit")) {
+      throw Error("VYNDI_ISOLATION_DIAGNOSTIC_SCOPE_FORBIDDEN");
+    }
+    return readVaosIsolationDiagnostics({sql});
+  }
+
   if (actionType === "PRODUCTION.OBSERVE_WIP") {
-    const rows = await sql.query<{ record: unknown }>(
-      "select to_jsonb(j) as record from epr_production_job_cards j order by j.created_at desc limit $1",
-      [limit],
-    );
-    return { records: rows.map((row) => row.record) };
+    // Historical cancellation/consumption anomalies invalidate active-WIP
+    // source authority. Never turn a cancelled card into productive progress.
+    // Both exception flags and eligible rows derive from one SQL statement.
+    const rows = await sql.query<{
+      records: unknown[];
+      active_cancelled_traveller: boolean;
+      consumed_cancelled_reservation: boolean;
+    }>(VAOS_WIP_ATOMIC_SOURCE_SQL, [limit]);
+    return assertVaosWipSource(rows[0]);
   }
 
   if (actionType === "MAINTENANCE.OBSERVE_ASSET") {
@@ -296,11 +352,15 @@ export const Route = createFileRoute("/api/vaos/bridge")({
         }
 
         const purpose = String(payload.purpose ?? "").trim();
-        if (purpose === "write-execute") {
+        const requestedAction = String(payload.actionType ?? "").trim();
+        // Real production writes are authorized ONLY for pre-operational,
+        // classification-locked internal drafts. All ERP effects stay blocked.
+        if (purpose === "write-execute" && requestedAction !== VAOS_INTERNAL_DRAFT_ACTION) {
           return json({ ok: false, error: "write_execution_not_commissioned" }, 403);
         }
 
-        const expectedPurpose = purpose === "write-qualify" ? "write-qualify" : "read-observe";
+        const expectedPurpose = purpose === "write-qualify" ? "write-qualify"
+          : purpose === "write-execute" ? "write-execute" : "read-observe";
         const signedContext = validateVaosBridgeSignedContext({
           payload,
           requestMethod: request.method,
@@ -315,6 +375,47 @@ export const Route = createFileRoute("/api/vaos/bridge")({
         const sql = await getSql();
         const timestampMs = Number(timestamp.length === 10 ? Number(timestamp) * 1000 : Number(timestamp));
         const expiresAt = new Date(timestampMs + VAOS_BRIDGE_MAX_SKEW_SECONDS * 1000).toISOString();
+
+        if (purpose === "write-execute") {
+          const check = validateInternalDraftWrite(payload);
+          if (!check.ok) return json({ok:false,error:"internal_draft_scope_denied"},403);
+          const input = check.value;
+          const claimed = await sql.query<{claimed:boolean}>(
+            "select claim_vyndi_vaos_bridge_nonce($1,$2,$3,$4,$5::timestamptz) as claimed",
+            [nonce,keyId,bodySha256,actionType,expiresAt],
+          );
+          if (claimed[0]?.claimed !== true)
+            return json({ok:false,error:"replay_detected"},409);
+          const contentSha = await sha256Hex(input.content);
+          const sourceReference = `VAOS|${input.missionId}|${input.intentId}`;
+          const rows = await sql.query<{result:Record<string,unknown>}>(
+            "select persist_vaos_internal_draft($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as result",
+            [
+              input.recordId,input.intentId,input.executionJobId,input.idempotencyKey,
+              input.approvalId,input.category,input.title,input.content,contentSha,sourceReference,
+            ],
+          );
+          const receipt=rows[0]?.result;
+          if (!receipt || receipt.status!=="DRAFT_PERSISTED" ||
+              receipt.recordId!==input.recordId ||
+              receipt.contentSha256!==contentSha ||
+              receipt.classification!=="INTERNAL_DRAFT" ||
+              receipt.state!==input.state ||
+              receipt.revision!==1)
+            return json({ok:false,error:"internal_draft_readback_failed"},503);
+          return json({
+            ok:true,protocolVersion:payload.protocolVersion,
+            actionType,effectClass:"internal-draft-mutation",
+            readOnly:false,sourceAuthority:"persist_vaos_internal_draft",
+            classification:"INTERNAL_DRAFT",
+            recordId:input.recordId,category:input.category,
+            state:receipt.state,revision:receipt.revision,
+            idempotencyReplay:receipt.replay===true,
+            contentSha256:contentSha,bodySha256,nonce,
+            externalDispatchExecuted:false,purchaseCommitted:false,
+            operationalErpWritesEnabled:false,
+          });
+        }
 
         if (purpose === "write-qualify") {
           if (
@@ -427,7 +528,18 @@ export const Route = createFileRoute("/api/vaos/bridge")({
         const input = payload.input && typeof payload.input === "object" && !Array.isArray(payload.input)
           ? payload.input as Record<string, unknown>
           : {};
-        const data = await executeRead(sql, actionType, boundedLimit(input.limit), input);
+        let data: Awaited<ReturnType<typeof executeRead>>;
+        try{
+          data = await executeRead(sql, actionType, boundedLimit(input.limit), input);
+        }catch(error){
+          if(error instanceof Error && error.message === "VYNDI_ONTOLOGY_VENTURE_SCOPE_UNVERIFIED"){
+            return json({ok:false,error:"source_venture_scope_unverified"},409);
+          }
+          if(error instanceof Error && error.message === "VYNDI_WIP_CANCELLED_LINEAGE_UNRECONCILED"){
+            return json({ok:false,error:"source_wip_provenance_unverified"},409);
+          }
+          throw error;
+        }
 
         return json({
           ok: true,
