@@ -211,5 +211,15 @@ jobs:
         run: npm run test:ca:individual-smoke
 
       - name: Cloudflare production bundle
-        run: npm run build:bundle
+        env:
+          VYNDI_WORKER_PROVENANCE: '1'
+        run: |
+          rm -f dist/worker-module-provenance.json
+          npm run build:bundle
+
+      - name: Worker dependency exposure regression
+        run: node --test scripts/worker-dependency-exposure.test.mjs
+
+      - name: Inspect emitted Worker for picomatch provenance
+        run: node scripts/worker-dependency-exposure.mjs --require-module-provenance
 
