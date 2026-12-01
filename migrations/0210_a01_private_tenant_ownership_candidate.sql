@@ -31,7 +31,7 @@ CREATE TABLE vyndi_a01_tenant_candidate.actor_memberships (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, db_role),
   CONSTRAINT a01_membership_approval_evidence_check CHECK
-    (membership_state <> 'approved' OR approval_sha256 ~ '^[0-9a-f]{64}$')
+    (membership_state <> 'approved' OR (approval_sha256 IS NOT NULL AND approval_sha256 ~ '^[0-9a-f]{64}$'))
 );
 -- Only a real PostgreSQL login identity may observe its own approved row
 -- in this isolated fixture. This is NOT an app-server OAuth integration.
@@ -56,7 +56,7 @@ CREATE TABLE vyndi_a01_tenant_candidate.source_ownership_candidates (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (entity_type,entity_id),
   CONSTRAINT a01_observed_provenance_format_check CHECK
-    (attribution_state <> 'observed' OR provenance_sha256 ~ '^[0-9a-f]{64}$')
+    (attribution_state <> 'observed' OR (provenance_sha256 IS NOT NULL AND provenance_sha256 ~ '^[0-9a-f]{64}$'))
 );
 -- No policy for INSERT/UPDATE/DELETE; a future invoker with only SELECT
 -- cannot mutate other companies' ownership or any authorizations.

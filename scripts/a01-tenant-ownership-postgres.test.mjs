@@ -42,6 +42,10 @@ test('A01 private two-company tenant ownership is RLS-isolated, not a production
  GRANT USAGE ON SCHEMA ${s} TO a01_tenant_alpha,a01_tenant_beta,a01_tenant_intruder,a01_tenant_revoked;
  GRANT SELECT ON ${s}.actor_memberships,${s}.source_ownership_candidates,${s}.visible_ownership_candidates
    TO a01_tenant_alpha,a01_tenant_beta,a01_tenant_intruder,a01_tenant_revoked;`);
+ await t.test('approved membership and observed ownership require non-null evidence hashes',async()=>{
+  await assert.rejects(client.query(`INSERT INTO ${s}.actor_memberships(tenant_id,db_role,membership_state,approval_sha256) VALUES ('tenant_alpha','a01_tenant_intruder','approved',NULL)`),e=>e.code==='23514');
+  await assert.rejects(client.query(`INSERT INTO ${s}.source_ownership_candidates(tenant_id,entity_type,entity_id,attribution_state,provenance_sha256) VALUES ('tenant_alpha','inventory_ledger','missing-hash','observed',NULL)`),e=>e.code==='23514');
+ });
  const asRole=async(role,fn)=>{
   await client.query('SET ROLE '+role);
   try{return await fn();}finally{await client.query('RESET ROLE');}
