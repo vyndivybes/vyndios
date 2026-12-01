@@ -1,0 +1,28 @@
+name: Individual synthetic CA software smoke
+on:
+  pull_request:
+    paths:
+      - 'scripts/ca-individual-smoke.test.mjs'
+      - 'src/lib/finance/ca-*'
+      - 'src/lib/page-access.ts'
+      - 'src/lib/page-metadata.ts'
+      - 'src/lib/business-actor.ts'
+      - 'migrations/**'
+      - '.github/workflows/ca-individual-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ca-software-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies (no production secrets)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Individual synthetic CA actor and accounting controls
+        run: npm run test:ca:individual-smoke
