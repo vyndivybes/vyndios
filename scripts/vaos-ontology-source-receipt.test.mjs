@@ -27,7 +27,7 @@ test('canonical digest detects stock changes, ignores object property ordering',
 });
 test('rejects impossible dates, counts and source claims',async()=>{
  for(const x of [{...sample,sourceCount:0},{...sample,sourceCount:-1},{...sample,sourceCount:1.5},
- {...sample,limit:101},{...sample,records:null},{...sample,sourceKind:'purchaseOrders'},
+ {...sample,limit:101},{...sample,records:null},{...sample,sourceKind:'unsupported'},
  {...sample,asOf:'2026-02-30T04:00:00.000Z'}])await assert.rejects(()=>createOntologyReadReceipt(x));
 });
 test('signed VYNDI bridge uses single-statement inventory and shortage source coverage',async()=>{
@@ -55,10 +55,123 @@ test("purchase-order bridge is GET-equivalent signed read only, with bounded exa
  const source=await readFile(resolve(root,"src/routes/api/vaos/bridge.ts"),"utf8");
  const block=source.split('if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {')[1].split('if (actionType === "INVENTORY.OBSERVE_STOCK")')[0];
  assert.match(block,/FROM vyndi_purchase_orders/);
- assert.match(block,/WHERE status IN/);
+ assert.match(block,/WHERE p\.status IN/);
  assert.match(block,/LIMIT \$1/);
  assert.match(block,/count\(\*\)::integer FROM eligible/);
  assert.match(block,/sourceKind:"purchaseOrders"/);
  assert.match(source,/"PROCUREMENT.OBSERVE_OPEN_POS": "procurement"/);
  assert.match(source,/write_execution_not_commissioned/);
+});
+
+
+test("A01 open PO query uses canonical database-constrained status part_received, never unknown partially_received",async()=>{
+ const source=await readFile(resolve(root,"src/routes/api/vaos/bridge.ts"),"utf8");
+ const part=source.split('if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {')[1]
+  ?.split('if (actionType === "INVENTORY.OBSERVE_STOCK")')[0];
+ assert.ok(part,"signed open-PO read route missing");
+ const match=/WHERE p\.status IN \(([^)]+)\)/i.exec(part);
+ assert.ok(match,"explicit scoped PO status predicate required");
+ const statuses=match[1].match(/'[^']+'/g)?.map(s=>s.slice(1,-1))??[];
+ assert.deepEqual(statuses,["draft","pending_approval","approved","issued","part_received"],
+  "must match public.vyndi_purchase_orders_status_check; no cancelled/received orders");
+ assert.ok(!part.includes("'partially_received'"),"this value is not a legal DB status");
+});
+
+test("A01 external count witness SQL is read-only, scoped, and uses exact same canonical PO statuses",async()=>{
+ const sql=await readFile(resolve(root,"scripts/vaos-a01-external-count-witness.sql"),"utf8");
+ assert.match(sql,/vyndi_inventory_balance/);
+ assert.match(sql,/vyndi_live_job_card_requirements/);
+ assert.match(sql,/vyndi_purchase_orders/);
+ assert.match(sql,/p\.status IN \('draft','pending_approval','approved','issued','part_received'\)/);
+ assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|GRANT|EXECUTE)\b/i);
+ assert.match(sql,/witness_observed_at/);
+ assert.match(sql,/COUNT\(\*\)/i);
+});
+
+
+// A01 fail-closed canonical identity regression: duplicate or missing source IDs
+// must not be silently accepted as a complete bounded business observation.
+test("A01 rejects duplicate canonical stock identities",async()=>{
+ await assert.rejects(()=>createOntologyReadReceipt({...sample,records:[
+  {sku:"A",unit:"pcs",quantity_balance:2},{sku:"A",unit:"pcs",quantity_balance:3}
+ ],sourceCount:2}),/VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+});
+test("A01 retains distinct stock units under the same SKU",async()=>{
+ const v=await createOntologyReadReceipt({...sample,records:[
+  {sku:"A",unit:"pcs",quantity_balance:2},{sku:"A",unit:"kg",quantity_balance:4}
+ ],sourceCount:2});
+ assert.equal(v.complete,true);assert.equal(v.sourceCompletenessVerified,false);
+});
+test("A01 rejects missing purchase order identity",async()=>{
+ await assert.rejects(()=>createOntologyReadReceipt({...sample,sourceKind:"purchaseOrders",
+  records:[{status:"draft",sku:"A"}],sourceCount:1}),/VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+});
+test("A01 rejects repeated shortage job-card line even across parent job cards",async()=>{
+ await assert.rejects(()=>createOntologyReadReceipt({...sample,sourceKind:"shortages",
+  records:[
+   {job_card_id:"J1",job_card_line_id:"L1",sku:"A"},
+   {job_card_id:"J2",job_card_line_id:"L1",sku:"B"}
+  ],sourceCount:2}),/VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+});
+test("A01 rejects zero-page response when source count is nonzero",async()=>{
+ await assert.rejects(()=>createOntologyReadReceipt({...sample,sourceKind:"purchaseOrders",
+  records:[],sourceCount:47}),/VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+});
+test("A01 valid PO observation stays content-digest-only and not autonomous",async()=>{
+ const v=await createOntologyReadReceipt({...sample,sourceKind:"purchaseOrders",
+  records:[{id:"PO-1",status:"draft"}],sourceCount:1});
+ assert.equal(v.sourceRevisionAuthority,"CONTENT_DIGEST_ONLY");
+ assert.equal(v.sourceCompletenessVerified,false);
+ assert.equal(v.actionAuthorized,false);
+});
+
+
+test("A01 database content fingerprints are observations, never CDC or independent source certification",async()=>{
+ const enriched=await createOntologyReadReceipt({...sample,
+  sourceScopeFingerprint:"a".repeat(64),sourceMvccSnapshot:"3423242:3423242:"});
+ assert.equal(enriched.sourceScopeFingerprint,"a".repeat(64));
+ assert.equal(enriched.sourceMvccSnapshot,"3423242:3423242:");
+ assert.equal(enriched.sourceFingerprintAuthority,"SAME_STATEMENT_SQL_CONTENT_DIGEST");
+ assert.equal(enriched.sourceSnapshotAuthority,"PG_MVCC_SNAPSHOT_NOT_SOURCE_REVISION");
+ assert.equal(enriched.sourceRevisionAuthority,"CONTENT_DIGEST_ONLY");
+ assert.equal(enriched.sourceCompletenessVerified,false);
+ assert.equal(enriched.actionAuthorized,false);
+ for(const extra of [
+  {sourceScopeFingerprint:"a".repeat(64)},
+  {sourceMvccSnapshot:"3423242:3423242:"},
+  {sourceScopeFingerprint:"0".repeat(20),sourceMvccSnapshot:"3423242:3423242:"},
+  {sourceScopeFingerprint:"a".repeat(64),sourceMvccSnapshot:"not-a-snapshot"},
+  {sourceScopeFingerprint:"a".repeat(64),sourceMvccSnapshot:"7:3:"},
+ ])await assert.rejects(()=>createOntologyReadReceipt({...sample,...extra}),
+  /VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+});
+test("A01 signed bridge builds per-scope fingerprints and MVCC token from same SQL statement",async()=>{
+ const bridge=await readFile(resolve(root,"src/routes/api/vaos/bridge.ts"),"utf8");
+ const segments=[
+  bridge.split('if (actionType === "PROCUREMENT.OBSERVE_SHORTAGE") {')[1]
+   .split('if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS")')[0],
+  bridge.split('if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {')[1]
+   .split('if (actionType === "INVENTORY.OBSERVE_STOCK")')[0],
+  bridge.split('if (actionType === "INVENTORY.OBSERVE_STOCK") {')[1]
+   .split('if (actionType === "PRODUCTION.OBSERVE_WIP")')[0]
+ ];
+ for(const part of segments){
+  assert.match(part,/sha256\(convert_to\(/);
+  assert.match(part,/pg_current_snapshot\(\)::text/i);
+  assert.match(part,/sourceScopeFingerprint:snapshot\.scope_fingerprint/);
+  assert.match(part,/sourceMvccSnapshot:snapshot\.source_mvcc_snapshot/);
+  assert.match(part,/sourceCount:Number\(snapshot\.source_count\)/);
+ }
+});
+test("A01 independent direct database witness has SAME statement scope digests, no mutation, no source-certification assertions",async()=>{
+ const sql=await readFile(resolve(root,"scripts/vaos-a01-external-count-witness.sql"),"utf8");
+ for(const term of ["inventory_scope","shortage_scope","purchase_order_scope",
+  "inventory_fingerprint","shortage_fingerprint","purchase_order_fingerprint",
+  "pg_current_snapshot()","sha256(convert_to("])
+  assert.ok(sql.includes(term),term);
+ assert.match(sql,/source_revision_certified/);
+ assert.match(sql,/source_revision_certified\s*[,\)]?/i);
+ assert.match(sql,/false AS source_revision_certified/i);
+ assert.match(sql,/WHERE p\.status IN \('draft','pending_approval','approved','issued','part_received'\)/);
+ assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|GRANT|EXECUTE)\b/i);
 });

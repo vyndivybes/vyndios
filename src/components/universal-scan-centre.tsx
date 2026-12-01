@@ -1,6 +1,5 @@
 import {
   ArrowRight,
-  Camera,
   CheckCircle2,
   FileText,
   FileUp,
@@ -24,13 +23,9 @@ import {
 } from "@/lib/universal-scan-authority";
 import { scanKindLabel } from "@/lib/universal-scan";
 
-type Mode = "code" | "camera" | "document";
-type ScanSource = "keyboard" | "manual" | "camera";
-type DocumentSource = "document_scan" | "camera_capture" | "file_upload";
-
-type BarcodeDetectorResult = { rawValue?: string };
-type BarcodeDetectorInstance = { detect: (source: unknown) => Promise<BarcodeDetectorResult[]> };
-type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BarcodeDetectorInstance;
+type Mode = "code" | "document";
+type ScanSource = "keyboard" | "manual";
+type DocumentSource = "document_scan" | "file_upload";
 
 type UploadReceipt = {
   attachmentId: string;
@@ -42,7 +37,6 @@ const WEDGE_GAP_MS = 80;
 const MIN_WEDGE_LENGTH = 4;
 const MODE_TABS = [
   { value: "code" as const, Icon: QrCode, label: "Code" },
-  { value: "camera" as const, Icon: Camera, label: "Camera" },
   { value: "document" as const, Icon: FileText, label: "Document" },
 ];
 
@@ -54,10 +48,6 @@ function editableTarget(target: EventTarget | null) {
       element?.tagName === "TEXTAREA" ||
       element?.tagName === "SELECT",
   );
-}
-
-function detectorConstructor() {
-  return (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector;
 }
 
 function fileSize(bytes: number) {
@@ -75,8 +65,6 @@ export function UniversalScanCentre() {
   const [resolution, setResolution] = useState<UniversalScanResolution | null>(null);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState("");
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraMessage, setCameraMessage] = useState("");
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentSource, setDocumentSource] = useState<DocumentSource>("file_upload");
   const [documentType, setDocumentType] = useState("certificate");
@@ -84,23 +72,8 @@ export function UniversalScanCentre() {
   const [uploadReceipt, setUploadReceipt] = useState<UploadReceipt | null>(null);
 
   const scanInputRef = useRef<HTMLInputElement>(null);
-  const cameraFileRef = useRef<HTMLInputElement>(null);
   const documentFileRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const cameraTimerRef = useRef<number | null>(null);
   const wedgeRef = useRef({ buffer: "", lastAt: 0 });
-
-  const stopCamera = useCallback(() => {
-    if (cameraTimerRef.current !== null) {
-      window.clearTimeout(cameraTimerRef.current);
-      cameraTimerRef.current = null;
-    }
-    for (const track of streamRef.current?.getTracks() ?? []) track.stop();
-    streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraActive(false);
-  }, []);
 
   const resolveCode = useCallback(async (raw: string, scanSource: ScanSource) => {
     const cleaned = raw.trim();
@@ -157,61 +130,7 @@ export function UniversalScanCentre() {
     }
   }, [mode, open]);
 
-  useEffect(() => () => stopCamera(), [stopCamera]);
-
-  async function startCamera() {
-    setCameraMessage("");
-    setError("");
-    stopCamera();
-
-    const Detector = detectorConstructor();
-    if (!Detector) {
-      setCameraMessage("Native camera QR detection is not available in this browser. Use a USB/Bluetooth scanner or the document camera capture below.");
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraMessage("Camera access is not available in this browser.");
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      const video = videoRef.current;
-      if (!video) throw new Error("Camera preview is unavailable.");
-      video.srcObject = stream;
-      await video.play();
-      setCameraActive(true);
-
-      const detector = new Detector({ formats: ["qr_code", "code_128", "ean_13", "ean_8", "data_matrix"] });
-      const detect = async () => {
-        if (!streamRef.current || !videoRef.current) return;
-        try {
-          const values = await detector.detect(videoRef.current);
-          const rawValue = values.find((value) => value.rawValue?.trim())?.rawValue?.trim();
-          if (rawValue) {
-            stopCamera();
-            await resolveCode(rawValue, "camera");
-            setMode("code");
-            return;
-          }
-        } catch {
-          // A camera frame can be temporarily unreadable while autofocus settles.
-        }
-        cameraTimerRef.current = window.setTimeout(() => void detect(), 250);
-      };
-      void detect();
-    } catch (cause) {
-      stopCamera();
-      setCameraMessage(cause instanceof Error ? cause.message : "Camera permission was not granted.");
-    }
-  }
-
   function close() {
-    stopCamera();
     setOpen(false);
   }
 
@@ -243,7 +162,7 @@ export function UniversalScanCentre() {
 
   async function uploadDocument() {
     if (!documentFile) {
-      setError("Choose a PDF/JPG/PNG document or capture an image first.");
+      setError("Choose an existing PDF/JPG/PNG file first.");
       return;
     }
     if (!resolution?.found || !resolution.evidenceTargetType || !resolution.canonicalId) {
@@ -293,7 +212,7 @@ export function UniversalScanCentre() {
         onClick={() => setOpen(true)}
         className="fixed bottom-36 right-5 z-40 inline-flex min-h-11 items-center gap-2 rounded-full border border-accent/35 bg-bg/95 px-4 py-2.5 text-xs font-semibold text-fg shadow-xl backdrop-blur-xl transition hover:border-accent hover:bg-surface print:hidden"
         aria-label="Open universal scanner"
-        title="Universal scanner · QR/barcode, camera and document evidence"
+        title="Universal scanner · keyboard barcode and existing-file evidence"
       >
         <ScanLine className="size-4 text-accent" />
         <span className="hidden sm:inline">Scan</span>
@@ -308,7 +227,7 @@ export function UniversalScanCentre() {
                   <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-green">MES-SCAN-01 · governed input</p>
                   <h2 className="mt-1 font-display text-xl font-semibold text-fg sm:text-2xl">Universal Scanner</h2>
                   <p className="mt-1 text-xs leading-5 text-muted">
-                    Scan a QR code or barcode, use a USB/Bluetooth scanner, or attach a PDF, JPG or PNG as evidence.
+                    Use a USB/Bluetooth scanner or enter a code manually; attach an existing PDF, JPG or PNG as evidence.
                   </p>
                 </div>
                 <button type="button" onClick={close} className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border text-muted hover:border-accent/50 hover:text-fg" aria-label="Close scanner">
@@ -316,7 +235,7 @@ export function UniversalScanCentre() {
                 </button>
               </div>
 
-              <div className="mt-3 grid grid-cols-3 gap-1 rounded-lg border border-border bg-bg p-1" role="tablist" aria-label="Scanner mode">
+              <div className="mt-3 grid grid-cols-2 gap-1 rounded-lg border border-border bg-bg p-1" role="tablist" aria-label="Scanner mode">
                 {MODE_TABS.map(({ value, Icon, label }) => (
                   <button
                     key={value}
@@ -324,7 +243,6 @@ export function UniversalScanCentre() {
                     role="tab"
                     aria-selected={mode === value}
                     onClick={() => {
-                      if (value !== "camera") stopCamera();
                       setMode(value);
                       setError("");
                     }}
@@ -379,26 +297,6 @@ export function UniversalScanCentre() {
                 </div>
               ) : null}
 
-              {mode === "camera" ? (
-                <div className="space-y-4">
-                  <div className="overflow-hidden rounded-xl border border-border bg-surface/30">
-                    <video ref={videoRef} className="aspect-video w-full bg-bg object-cover" muted playsInline />
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => void startCamera()} disabled={cameraActive} className="min-h-11 rounded-md border border-accent/40 bg-accent/10 px-4 text-xs font-semibold text-accent hover:bg-accent/15 disabled:opacity-40">
-                      {cameraActive ? "Scanning…" : "Start QR / barcode camera"}
-                    </button>
-                    {cameraActive ? (
-                      <button type="button" onClick={stopCamera} className="min-h-11 rounded-md border border-border px-4 text-xs font-semibold text-muted hover:bg-surface hover:text-fg">Stop camera</button>
-                    ) : null}
-                  </div>
-                  <p className="text-xs leading-5 text-muted">
-                    Camera decoding uses the browser's native BarcodeDetector when available. Dedicated USB/Bluetooth scanners remain the most reliable shop-floor input.
-                  </p>
-                  {cameraMessage ? <p className="rounded-lg border border-warn/35 bg-warn/5 p-3 text-xs text-warn">{cameraMessage}</p> : null}
-                </div>
-              ) : null}
-
               {mode === "document" ? (
                 <div className="space-y-4">
                   <section className="rounded-xl border border-border bg-surface/30 p-4">
@@ -413,23 +311,12 @@ export function UniversalScanCentre() {
                   </section>
 
                   <section className="rounded-xl border border-border bg-surface/30 p-4">
-                    <p className="text-sm font-semibold text-fg">2 · Capture the document</p>
+                    <p className="text-sm font-semibold text-fg">2 · Select an existing document</p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" onClick={() => cameraFileRef.current?.click()} className="min-h-11 rounded-md border border-border px-4 text-xs font-semibold text-fg hover:bg-bg">
-                        <Camera className="mr-2 inline size-4" /> Camera capture
-                      </button>
                       <button type="button" onClick={() => documentFileRef.current?.click()} className="min-h-11 rounded-md border border-border px-4 text-xs font-semibold text-fg hover:bg-bg">
                         <FileUp className="mr-2 inline size-4" /> PDF / image / scanner file
                       </button>
                     </div>
-                    <input
-                      ref={cameraFileRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      onChange={(event) => chooseDocument(event.currentTarget.files?.[0] ?? null, "camera_capture")}
-                    />
                     <input
                       ref={documentFileRef}
                       type="file"
@@ -468,7 +355,7 @@ export function UniversalScanCentre() {
                     disabled={uploading || !documentFile || !resolution?.found || !resolution.evidenceTargetType}
                     className="min-h-11 w-full rounded-md border border-accent/40 bg-accent/10 px-4 text-sm font-semibold text-accent hover:bg-accent/15 disabled:opacity-40"
                   >
-                    {uploading ? "Capturing evidence…" : "Attach governed evidence"}
+                    {uploading ? "Uploading evidence…" : "Attach governed evidence"}
                   </button>
 
                   {uploadReceipt ? (
