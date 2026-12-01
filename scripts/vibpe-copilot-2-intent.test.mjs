@@ -242,3 +242,46 @@ test("single-result print pairs the originating question with the VIBPE answer w
   assert.match(copilotUi, /<h2>VIBPE Answer<\/h2>/);
   assert.match(copilotUi, /question\.textContent = message\.question/);
 });
+
+test("U04 unified composer: dictation is local-only and populates the draft without submission", async () => {
+  const {createLocalDictation} = await import("../src/lib/local-dictation.mjs");
+  let instance, draft="", starts=0, stops=0;
+  class Recognition {
+    processLocally=false;
+    static async available(options) { assert.equal(options.processLocally,true); return "available"; }
+    constructor(){instance=this;}
+    start(){starts++;assert.equal(this.processLocally,true);}
+    abort(){stops++;}
+  }
+  const voice=createLocalDictation({Recognition,onDraft:text=>draft=text});
+  assert.equal(await voice.start(),true);
+  assert.equal(starts,1);
+  instance.onresult({results:[{isFinal:true,0:{transcript:"Check inventory"}}]});
+  assert.equal(draft,"Check inventory");
+  voice.stop();assert.equal(stops,1);
+  instance.onresult({results:[{isFinal:true,0:{transcript:"Stale"}}]});
+  assert.equal(draft,"Check inventory");
+});
+test("U04: unsupported local recognition never falls back to network speech", async()=>{
+  const {createLocalDictation}=await import("../src/lib/local-dictation.mjs");
+  let starts=0, drafts=0;
+  class Unsupported { static async available(){return "downloadable";} start(){starts++;} }
+  const voice=createLocalDictation({Recognition:Unsupported,onDraft:()=>drafts++});
+  assert.equal(await voice.start(),false);assert.equal(starts,0);assert.equal(drafts,0);
+});
+test("U04: cancellation during capability discovery blocks late microphone starts", async()=>{
+  const {createLocalDictation}=await import("../src/lib/local-dictation.mjs");
+  let release,starts=0;
+  class Recognition { processLocally=false; static available(){return new Promise(r=>release=r);} start(){starts++;} }
+  const voice=createLocalDictation({Recognition});
+  const pending=voice.start();voice.stop();release("available");
+  assert.equal(await pending,false);assert.equal(starts,0);
+});
+test("U04 composer uses a reviewed text draft, explicit dictation and compact suggestions",()=>{
+  assert.match(copilotUi,/createLocalDictation/);
+  assert.match(copilotUi,/onDraft:.*setQuestion/);
+  assert.match(copilotUi,/aria-label="Dictate question locally"/);
+  assert.match(copilotUi,/onSubmit=\{/);
+  assert.match(copilotUi,/<details[^>]*>[\s\S]*Useful questions/);
+  assert.doesNotMatch(copilotUi,/getUserMedia\(/);
+});
