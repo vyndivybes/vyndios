@@ -1,0 +1,55 @@
+name: A01 Combined Full-Schema Qualification (Unreleased)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'migrations/**'
+      - 'scripts/fixtures/a01-candidate/**'
+      - 'scripts/a01-combined-full-schema.test.mjs'
+      - 'scripts/capability-test-fixture.mjs'
+      - 'scripts/inventory-master-fixture.mjs'
+      - 'scripts/migration-plan.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/a01-combined-full-schema.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'migrations/**'
+      - 'scripts/fixtures/a01-candidate/**'
+      - 'scripts/a01-combined-full-schema.test.mjs'
+      - 'scripts/capability-test-fixture.mjs'
+      - 'scripts/inventory-master-fixture.mjs'
+      - 'scripts/migration-plan.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/a01-combined-full-schema.yml'
+permissions:
+  contents: read
+jobs:
+  full-schema-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: a01_test
+          POSTGRES_PASSWORD: a01_fixture_only
+          POSTGRES_DB: a01_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U a01_test -d a01_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Full current schema and private candidate integration
+        run: node --test scripts/a01-combined-full-schema.test.mjs
+        env:
+          A01_TEST_DATABASE_URL: postgres://a01_test:a01_fixture_only@127.0.0.1:5432/a01_test
