@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource} from '../src/lib/vaos-single-venture-source-guard.ts';
+import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource,assertShortageVentureSource} from '../src/lib/vaos-single-venture-source-guard.ts';
 
 const root=join(dirname(fileURLToPath(import.meta.url)),'..');
 const route=()=>readFile(join(root,'src/routes/api/vaos/bridge.ts'),'utf8');
@@ -31,7 +31,10 @@ test('A01 signed stock and shortage read must guard in the same SQL snapshot as 
   const block=source.split(open)[1]?.split(close)[0]??'';
   assert.match(block,/WITH \$\{A01_SINGLE_VENTURE_GUARD_CTE\}/);
   assert.match(block,/venture_count/);
-  assert.match(block,/assertSingleVentureSource\(snapshot\?\.venture_count\)/);
+  if(open.includes('OBSERVE_SHORTAGE')){
+   assert.match(block,/FROM public\.epr_production_job_cards WHERE status IN \('released','in_progress'\)/);
+   assert.match(block,/assertShortageVentureSource\(snapshot\.venture_count,snapshot\.active_job_count,snapshot\.source_count\)/);
+  }else assert.match(block,/assertSingleVentureSource\(snapshot\?\.venture_count\)/);
   assert.match(block,/createOntologyReadReceipt/);
  }
 });
@@ -42,4 +45,12 @@ test('A01 tenant HOLD remains terminal, sanitized, nonce-checked and read-only',
  assert.match(source,/json\(\{ok:false,error:"source_venture_scope_unverified"\},409\)/);
  assert.match(source,/claim_vyndi_vaos_bridge_nonce/);
  assert.match(source,/write_execution_not_commissioned/);
+});
+
+test('empty active demand synchronizes even with two ventures; ambiguous nonempty demand still fails closed',()=>{
+ for(const count of [0,1,2,3])assert.doesNotThrow(()=>assertShortageVentureSource(count,0,0));
+ assert.doesNotThrow(()=>assertShortageVentureSource(1,1,0));
+ assert.doesNotThrow(()=>assertShortageVentureSource(1,1,3));
+ for(const args of [[2,1,0],[2,1,3],[0,1,0],[2,0,1],[2,undefined,0],[2,-1,0],[2,0,null],[2,0,'0']])
+  assert.throws(()=>assertShortageVentureSource(...args));
 });

@@ -3,7 +3,7 @@ import {VAOS_WIP_ATOMIC_SOURCE_SQL, assertVaosWipSource} from "@/lib/vaos-wip-so
 import {validateInternalDraftWrite, VAOS_INTERNAL_DRAFT_ACTION} from "@/lib/vaos-internal-draft-write";
 import { readManagingDirectorIdentityEvidence } from "@/lib/vaos-md-identity-read.mjs";
 import { readVaosIsolationDiagnostics } from "@/lib/vaos-isolation-diagnostics.mjs";
-import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource} from "@/lib/vaos-single-venture-source-guard";
+import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource,assertShortageVentureSource} from "@/lib/vaos-single-venture-source-guard";
 import { createFileRoute } from "@tanstack/react-router";
 import { getSql } from "@/lib/db";
 import {readEnterpriseBi} from "@/lib/vaos-enterprise-bi-read";
@@ -125,7 +125,7 @@ async function executeRead(
 
   if (actionType === "PROCUREMENT.OBSERVE_SHORTAGE") {
     // One statement gives the bounded page and source count the same SQL snapshot.
-    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number}>(
+    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number;active_job_count:number}>(
       `WITH ${A01_SINGLE_VENTURE_GUARD_CTE}, eligible AS MATERIALIZED (
          SELECT job_card_id,job_card_line_id,sales_order_id,product_label,variant_id,
                 units,due_month,sku,category,item,required_quantity,
@@ -140,6 +140,7 @@ async function executeRead(
        SELECT (SELECT count(*)::integer FROM eligible) AS source_count,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.due_month,p.shortage_quantity DESC,p.sku,p.job_card_line_id),'[]'::jsonb) FROM page p) AS records,
               (SELECT venture_count FROM venture_guard) AS venture_count,
+              (SELECT count(*)::integer FROM public.epr_production_job_cards WHERE status IN ('released','in_progress')) AS active_job_count,
               (SELECT encode(sha256(convert_to(
                    coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.due_month,e.shortage_quantity DESC,e.sku,e.job_card_line_id),
                      '[]'::jsonb)::text,'UTF8')),'hex')
@@ -148,8 +149,8 @@ async function executeRead(
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
-    assertSingleVentureSource(snapshot?.venture_count);
     if (!snapshot || !Array.isArray(snapshot.records)) throw Error("VYNDI_ONTOLOGY_SHORTAGE_SOURCE_INVALID");
+    assertShortageVentureSource(snapshot.venture_count,snapshot.active_job_count,snapshot.source_count);
     return createOntologyReadReceipt({sourceKind:"shortages",records:snapshot.records,
       sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
       sourceScopeFingerprint:snapshot.scope_fingerprint,
