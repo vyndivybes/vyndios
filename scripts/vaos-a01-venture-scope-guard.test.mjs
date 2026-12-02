@@ -29,12 +29,16 @@ test('A01 signed stock and shortage read must guard in the same SQL snapshot as 
  ['if (actionType === "INVENTORY.OBSERVE_STOCK") {','if (actionType === "PRODUCTION.OBSERVE_WIP")']
  ]){
   const block=source.split(open)[1]?.split(close)[0]??'';
-  assert.match(block,/WITH \$\{A01_SINGLE_VENTURE_GUARD_CTE\}/);
-  assert.match(block,/venture_count/);
   if(open.includes('OBSERVE_SHORTAGE')){
+   assert.match(block,/WITH \$\{A01_SINGLE_VENTURE_GUARD_CTE\}/);
+   assert.match(block,/venture_count/);
    assert.match(block,/FROM public\.epr_production_job_cards WHERE status IN \('released','in_progress'\)/);
    assert.match(block,/assertShortageVentureSource\(snapshot\.venture_count,snapshot\.active_job_count,snapshot\.source_count\)/);
-  }else assert.match(block,/assertSingleVentureSource\(snapshot\?\.venture_count\)/);
+  }else {
+   assert.match(block,/VYNDI_VENTURE_INVENTORY_SHADOW_SQL/);
+   assert.match(block,/inventoryScope:"vyndi_inventory_by_venture:observation_v2"/);
+   assert.match(block,/invalid_identity_count!==0/);
+  }
   assert.match(block,/createOntologyReadReceipt/);
  }
 });

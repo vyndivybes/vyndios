@@ -4,7 +4,7 @@
 -- Identical row counts plus content hashes are a point-in-time parity test,
 -- NOT change-data-capture, a durable revision, a cross-connection snapshot,
 -- independent signature, authoritative source certification or write permission.
--- Scope is subject to a single-venture fail-closed precondition; false means HOLD.
+-- Stock is separated by internal venture; active shortage demand still requires the original scope guard.
 WITH venture_guard AS MATERIALIZED (
   SELECT count(*)::integer AS venture_count
   FROM (
@@ -13,10 +13,28 @@ WITH venture_guard AS MATERIALIZED (
     SELECT venture FROM public.epr_inventory_cost_ledger
     LIMIT 2
   ) distinct_ventures
+), quantity AS MATERIALIZED (
+  SELECT l.venture,l.sku,public.vyndi_canonical_unit(l.unit) AS unit,
+    sum(l.quantity_delta) AS quantity_balance,
+    min(l.created_at) AS first_movement_at,
+    max(l.created_at) AS last_movement_at
+  FROM public.epr_inventory_ledger l
+  GROUP BY l.venture,l.sku,public.vyndi_canonical_unit(l.unit)
+), valuation AS MATERIALIZED (
+  SELECT c.venture,c.sku,public.vyndi_canonical_unit(c.unit) AS unit,
+    sum(c.value_delta_inr) AS inventory_value_inr
+  FROM public.epr_inventory_cost_ledger c
+  GROUP BY c.venture,c.sku,public.vyndi_canonical_unit(c.unit)
 ), inventory_scope AS MATERIALIZED (
-  SELECT sku,unit,quantity_balance,inventory_value_inr,weighted_average_cost_inr,
-         first_movement_at,last_movement_at
-    FROM public.vyndi_inventory_balance
+  SELECT coalesce(q.venture,v.venture) AS venture,
+    coalesce(q.sku,v.sku) AS sku,
+    coalesce(q.unit,v.unit) AS unit,
+    q.quantity_balance,v.inventory_value_inr,
+    (q.venture IS NOT NULL) AS quantity_observed,
+    (v.venture IS NOT NULL) AS value_observed,
+    q.first_movement_at,q.last_movement_at
+  FROM quantity q FULL OUTER JOIN valuation v
+    ON q.venture=v.venture AND q.sku=v.sku AND q.unit=v.unit
 ), shortage_scope AS MATERIALIZED (
   SELECT job_card_id,job_card_line_id,sales_order_id,product_label,variant_id,
          units,due_month,sku,category,item,required_quantity,
@@ -48,7 +66,7 @@ SELECT transaction_timestamp() AS witness_observed_at,
        (SELECT count(*)::integer FROM shortage_scope) AS shortage_count,
        (SELECT count(*)::integer FROM purchase_order_scope) AS purchase_order_count,
        (SELECT encode(sha256(convert_to(
-          coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.sku,i.unit),'[]'::jsonb)::text,
+          coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.venture,i.sku,i.unit),'[]'::jsonb)::text,
            'UTF8')),'hex') FROM inventory_scope i) AS inventory_fingerprint,
        (SELECT encode(sha256(convert_to(
           coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.due_month,s.shortage_quantity DESC,s.sku,s.job_card_line_id),'[]'::jsonb)::text,
