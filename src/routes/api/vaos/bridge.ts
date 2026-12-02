@@ -20,6 +20,10 @@ import {
 } from "@/lib/vaos-bridge-auth";
 
 const WRITE_QUALIFICATION_PROFILE = "COMMERCIAL_WRITE_CANARY_V1";
+// Scalar subqueries use the same MVCC snapshot as the source rows and full count.
+// Missing witness is a hard error, not an invented generation or revision.
+const A01_DATABASE_REVISION_COLUMNS = `(SELECT generation_id::text FROM vyndi_vaos_authority.source_revision WHERE source_key='A01_ONTOLOGY_V1') AS database_generation,
+  (SELECT revision::text FROM vyndi_vaos_authority.source_revision WHERE source_key='A01_ONTOLOGY_V1') AS database_revision`;
 
 const READ_ACTIONS = new Set([
   "ORCHESTRATOR.OBSERVE_ENTERPRISE_BI",
@@ -126,7 +130,7 @@ async function executeRead(
 
   if (actionType === "PROCUREMENT.OBSERVE_SHORTAGE") {
     // One statement gives the bounded page and source count the same SQL snapshot.
-    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number;active_job_count:number}>(
+    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string;database_generation:string;database_revision:string; venture_count:number;active_job_count:number}>(
       `WITH ${A01_SINGLE_VENTURE_GUARD_CTE}, eligible AS MATERIALIZED (
          SELECT job_card_id,job_card_line_id,sales_order_id,product_label,variant_id,
                 units,due_month,sku,category,item,required_quantity,
@@ -147,6 +151,7 @@ async function executeRead(
                      '[]'::jsonb)::text,'UTF8')),'hex')
                  FROM eligible e) AS scope_fingerprint,
               pg_current_snapshot()::text AS source_mvcc_snapshot,
+              ${A01_DATABASE_REVISION_COLUMNS},
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
@@ -155,12 +160,13 @@ async function executeRead(
     return createOntologyReadReceipt({sourceKind:"shortages",records:snapshot.records,
       sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
       sourceScopeFingerprint:snapshot.scope_fingerprint,
-      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot,
+      databaseGeneration:snapshot.database_generation??'',databaseRevision:snapshot.database_revision??''});
   }
 
   if (actionType === "PROCUREMENT.OBSERVE_OPEN_POS") {
     // One SQL snapshot: deterministic bounded page and exact scoped row count.
-    const [snapshot] = await sql.query<{source_count:number;records:unknown[];extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string}>(
+    const [snapshot] = await sql.query<{source_count:number;records:unknown[];extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string;database_generation:string;database_revision:string}>(
       `WITH eligible AS MATERIALIZED (
          SELECT p.id,p.supplier_id,p.source_action_id,p.requirement_month,p.sku,p.unit,
                 p.quantity,p.unit_price_inr,p.order_date,p.expected_receipt_on,
@@ -184,6 +190,7 @@ async function executeRead(
                      '[]'::jsonb)::text,'UTF8')),'hex')
                  FROM eligible e) AS scope_fingerprint,
               pg_current_snapshot()::text AS source_mvcc_snapshot,
+              ${A01_DATABASE_REVISION_COLUMNS},
               transaction_timestamp() AS extracted_at`,
       [limit],
     );
@@ -191,20 +198,22 @@ async function executeRead(
     return createOntologyReadReceipt({sourceKind:"purchaseOrders",records:snapshot.records,
       sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
       sourceScopeFingerprint:snapshot.scope_fingerprint,
-      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot,
+      databaseGeneration:snapshot.database_generation??'',databaseRevision:snapshot.database_revision??''});
   }
   if (actionType === "INVENTORY.OBSERVE_STOCK") {
     // Internal venture is a stock dimension, not legal tenant authority.
     // Same-snapshot full outer join retains quantity-only and value-only rows.
-    const [snapshot] = await sql.query<{source_count:number; records:unknown[]; extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string;invalid_identity_count:number}>(
-      VYNDI_VENTURE_INVENTORY_SHADOW_SQL,[limit],
+    const [snapshot] = await sql.query<{source_count:number; records:unknown[]; extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string;database_generation:string;database_revision:string;invalid_identity_count:number}>(
+      `SELECT q.*, ${A01_DATABASE_REVISION_COLUMNS} FROM (${VYNDI_VENTURE_INVENTORY_SHADOW_SQL}) q`,[limit],
     );
     if (!snapshot || !Array.isArray(snapshot.records) || snapshot.invalid_identity_count!==0)
       throw Error("VYNDI_ONTOLOGY_INVENTORY_SOURCE_INVALID");
     return createOntologyReadReceipt({sourceKind:"inventory",inventoryScope:"vyndi_inventory_by_venture:observation_v2",records:snapshot.records,
       sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
       sourceScopeFingerprint:snapshot.scope_fingerprint,
-      sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
+      sourceMvccSnapshot:snapshot.source_mvcc_snapshot,
+      databaseGeneration:snapshot.database_generation??'',databaseRevision:snapshot.database_revision??''});
   }
   if (actionType === "GOVERNANCE.OBSERVE_MD_IDENTITY") {
     // Existing service-signed P-256 and DB replay nonce are verified at route

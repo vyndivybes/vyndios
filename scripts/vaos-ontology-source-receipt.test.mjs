@@ -186,3 +186,26 @@ test('venture inventory receipt keeps same SKU and unit separate and rejects mis
  for(const records of [[a,a],[a,{sku:'S',unit:'ea'}],[a,{...b,venture:' '}]])await assert.rejects(()=>createOntologyReadReceipt({...input,records}));
  await assert.rejects(()=>createOntologyReadReceipt({...sample,records:[a]}));
 });
+
+test('same-statement database revision is separately bound to exact source content and scope',async()=>{
+ const input={...sample,sourceScopeFingerprint:'a'.repeat(64),sourceMvccSnapshot:'7:7:',databaseGeneration:'12345678-1234-4234-8234-123456789abc',databaseRevision:'0'};
+ const a=await createOntologyReadReceipt(input);
+ assert.equal(a.databaseRevisionWitness.generationId,input.databaseGeneration);
+ assert.equal(a.databaseRevisionWitness.revision,'0');
+ assert.equal(a.databaseRevisionWitness.authority,'TRANSACTIONAL_SOURCE_COUNTER_OBSERVED');
+ assert.match(a.databaseRevisionWitness.bindingSha256,/^[a-f0-9]{64}$/);
+ const b=await createOntologyReadReceipt({...input,databaseRevision:'1'});
+ assert.equal(a.sourceRevision,b.sourceRevision);
+ assert.notEqual(a.databaseRevisionWitness.bindingSha256,b.databaseRevisionWitness.bindingSha256);
+ for(const extra of [{databaseGeneration:undefined},{databaseRevision:undefined},{databaseRevision:'01'},{databaseRevision:'-1'},{databaseRevision:'9223372036854775808'},{databaseGeneration:'invalid'},{sourceScopeFingerprint:undefined,sourceMvccSnapshot:undefined}])
+  await assert.rejects(()=>createOntologyReadReceipt({...input,...extra}),/VYNDI_ONTOLOGY_SOURCE_RECEIPT_INVALID/);
+ assert.equal(a.sourceCompletenessVerified,false);
+ assert.equal(a.productionWriteAuthorized,false);
+});
+test('all three bridge queries project the database witness in the SAME statement',async()=>{
+ const code=await readFile(resolve(root,'src/routes/api/vaos/bridge.ts'),'utf8');
+ assert.match(code,/vyndi_vaos_authority\.source_revision/);
+ assert.equal((code.match(/databaseGeneration:snapshot\.database_generation/g)||[]).length,3);
+ assert.equal((code.match(/databaseRevision:snapshot\.database_revision/g)||[]).length,3);
+ assert.match(code,/SELECT q\.\*,\s*\$\{A01_DATABASE_REVISION_COLUMNS\}/);
+});

@@ -40,8 +40,8 @@ function sourceIdentity(sourceKind:"inventory"|"shortages"|"purchaseOrders",valu
   // Job-card line IDs are globally unique; parent job ID and SKU remain mandatory.
   return sourceKind==="shortages"?JSON.stringify([row.job_card_line_id]):JSON.stringify(parts);
 }
-export async function createOntologyReadReceipt({sourceKind,records,sourceCount,limit,asOf,sourceScopeFingerprint,sourceMvccSnapshot,inventoryScope}:{
-  sourceKind:"inventory"|"shortages"|"purchaseOrders";records:unknown[];sourceCount:number;limit:number;asOf:string;sourceScopeFingerprint?:string;sourceMvccSnapshot?:string;inventoryScope?:"vyndi_inventory_by_venture:observation_v2";
+export async function createOntologyReadReceipt({sourceKind,records,sourceCount,limit,asOf,sourceScopeFingerprint,sourceMvccSnapshot,inventoryScope,databaseGeneration,databaseRevision}:{
+  sourceKind:"inventory"|"shortages"|"purchaseOrders";records:unknown[];sourceCount:number;limit:number;asOf:string;sourceScopeFingerprint?:string;sourceMvccSnapshot?:string;inventoryScope?:"vyndi_inventory_by_venture:observation_v2";databaseGeneration?:string;databaseRevision?:string;
 }){
   if(inventoryScope!==undefined&&(sourceKind!=="inventory"||inventoryScope!=="vyndi_inventory_by_venture:observation_v2"))fail();
   const sourceScope=inventoryScope??SCOPES[sourceKind];
@@ -55,6 +55,11 @@ export async function createOntologyReadReceipt({sourceKind,records,sourceCount,
     typeof sourceScopeFingerprint!=="string"||!/^[a-f0-9]{64}$/.test(sourceScopeFingerprint)||
     typeof sourceMvccSnapshot!=="string"||!validMvccSnapshot(sourceMvccSnapshot)
   ))fail();
+  const witnessSupplied=databaseGeneration!==undefined||databaseRevision!==undefined;
+  if(witnessSupplied&&(!fingerprintSupplied||typeof databaseGeneration!=="string"||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(databaseGeneration)||
+    typeof databaseRevision!=="string"||!/^(0|[1-9][0-9]{0,18})$/.test(databaseRevision)||
+    BigInt(databaseRevision)>9223372036854775807n))fail();
   const seen=new Set<string>();
   for(const record of records){
     const identity=sourceIdentity(sourceKind,record,sourceScope);
@@ -65,7 +70,15 @@ export async function createOntologyReadReceipt({sourceKind,records,sourceCount,
   const bytes=new TextEncoder().encode(canonical);
   const digest=await crypto.subtle.digest("SHA-256",bytes);
   const sourceRevision=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
+  let databaseRevisionWitness;
+  if(witnessSupplied){
+    const authority="TRANSACTIONAL_SOURCE_COUNTER_OBSERVED";
+    const binding=JSON.stringify(["VYNDI_A01_REVISION_BINDING_V1",databaseGeneration,databaseRevision,sourceKind,sourceScope,sourceRevision,sourceScopeFingerprint,sourceMvccSnapshot,asOf]);
+    const bindingSha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(binding))),x=>x.toString(16).padStart(2,"0")).join("");
+    databaseRevisionWitness=Object.freeze({generationId:databaseGeneration,revision:databaseRevision,authority,bindingSha256});
+  }
   return Object.freeze({schemaVersion:"VYNDI_ONTOLOGY_READ_RECEIPT_V1",
+    ...(databaseRevisionWitness?{databaseRevisionWitness}:{}),
     sourceKind,sourceScope,records,sourceCount,sourceRevision,asOf,
     ...(fingerprintSupplied?{
       sourceScopeFingerprint,sourceMvccSnapshot,
