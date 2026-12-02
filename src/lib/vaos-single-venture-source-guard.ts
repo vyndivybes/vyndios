@@ -22,3 +22,18 @@ venture_guard AS MATERIALIZED (
 export function assertSingleVentureSource(value:unknown):void{
   if(value!==1)throw Error('VYNDI_ONTOLOGY_VENTURE_SCOPE_UNVERIFIED');
 }
+
+/** No active production job means no active shortage demand, regardless of
+ * stock venture overlap. This is an observed empty demand set, not ATP.
+ * A nonempty job set still requires the original single-venture guard.
+ */
+export function assertShortageVentureSource(ventureCount:unknown,activeJobCount:unknown,sourceCount:unknown):void{
+  if(typeof activeJobCount!=="number"||!Number.isSafeInteger(activeJobCount)||activeJobCount<0||
+     typeof sourceCount!=="number"||!Number.isSafeInteger(sourceCount)||sourceCount<0)
+    throw Error("VYNDI_ONTOLOGY_SHORTAGE_SOURCE_INVALID");
+  if(activeJobCount===0){
+    if(sourceCount!==0)throw Error("VYNDI_ONTOLOGY_SHORTAGE_SOURCE_INVALID");
+    return;
+  }
+  assertSingleVentureSource(ventureCount);
+}
