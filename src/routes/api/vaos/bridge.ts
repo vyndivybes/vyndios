@@ -20,6 +20,8 @@ import {
 } from "@/lib/vaos-bridge-auth";
 
 const WRITE_QUALIFICATION_PROFILE = "COMMERCIAL_WRITE_CANARY_V1";
+const OPERATIONAL_WRITE_PROFILE = "PEOPLE_DRAFT_MASTER_V1";
+const OPERATIONAL_WRITE_ACTION = "PEOPLE.CHANGE_EMPLOYEE_MASTER";
 // Scalar subqueries use the same MVCC snapshot as the source rows and full count.
 // Missing witness is a hard error, not an invented generation or revision.
 const A01_DATABASE_REVISION_COLUMNS = `(SELECT generation_id::text FROM vyndi_vaos_authority.source_revision WHERE source_key='A01_ONTOLOGY_V1') AS database_generation,
@@ -351,9 +353,13 @@ export const Route = createFileRoute("/api/vaos/bridge")({
 
         const purpose = String(payload.purpose ?? "").trim();
         const requestedAction = String(payload.actionType ?? "").trim();
-        // Real production writes are authorized ONLY for pre-operational,
-        // classification-locked internal drafts. All ERP effects stay blocked.
-        if (purpose === "write-execute" && requestedAction !== VAOS_INTERNAL_DRAFT_ACTION) {
+        // Real production writes are authorized ONLY for pre-operational internal drafts
+        // and the Stage-4 People master draft route. All other ERP mutations stay blocked.
+        if (
+          purpose === "write-execute"
+          && requestedAction !== VAOS_INTERNAL_DRAFT_ACTION
+          && requestedAction !== OPERATIONAL_WRITE_ACTION
+        ) {
           return json({ ok: false, error: "write_execution_not_commissioned" }, 403);
         }
 
@@ -375,43 +381,166 @@ export const Route = createFileRoute("/api/vaos/bridge")({
         const expiresAt = new Date(timestampMs + VAOS_BRIDGE_MAX_SKEW_SECONDS * 1000).toISOString();
 
         if (purpose === "write-execute") {
-          const check = validateInternalDraftWrite(payload);
-          if (!check.ok) return json({ok:false,error:"internal_draft_scope_denied"},403);
-          const input = check.value;
-          const claimed = await sql.query<{claimed:boolean}>(
+          if (actionType === VAOS_INTERNAL_DRAFT_ACTION) {
+            const check = validateInternalDraftWrite(payload);
+            if (!check.ok) return json({ok:false,error:"internal_draft_scope_denied"},403);
+            const input = check.value;
+            const claimed = await sql.query<{claimed:boolean}>(
+              "select claim_vyndi_vaos_bridge_nonce($1,$2,$3,$4,$5::timestamptz) as claimed",
+              [nonce,keyId,bodySha256,actionType,expiresAt],
+            );
+            if (claimed[0]?.claimed !== true)
+              return json({ok:false,error:"replay_detected"},409);
+            const contentSha = await sha256Hex(input.content);
+            const sourceReference = `VAOS|${input.missionId}|${input.intentId}`;
+            const rows = await sql.query<{result:Record<string,unknown>}>(
+              "select persist_vaos_internal_draft($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as result",
+              [
+                input.recordId,input.intentId,input.executionJobId,input.idempotencyKey,
+                input.approvalId,input.category,input.title,input.content,contentSha,sourceReference,
+              ],
+            );
+            const receipt=rows[0]?.result;
+            if (!receipt || receipt.status!=="DRAFT_PERSISTED" ||
+                receipt.recordId!==input.recordId ||
+                receipt.contentSha256!==contentSha ||
+                receipt.classification!=="INTERNAL_DRAFT" ||
+                receipt.state!==input.state ||
+                receipt.revision!==1)
+              return json({ok:false,error:"internal_draft_readback_failed"},503);
+            return json({
+              ok:true,protocolVersion:payload.protocolVersion,
+              actionType,effectClass:"internal-draft-mutation",
+              readOnly:false,sourceAuthority:"persist_vaos_internal_draft",
+              classification:"INTERNAL_DRAFT",
+              recordId:input.recordId,category:input.category,
+              state:receipt.state,revision:receipt.revision,
+              idempotencyReplay:receipt.replay===true,
+              contentSha256:contentSha,bodySha256,nonce,
+              externalDispatchExecuted:false,purchaseCommitted:false,
+              operationalErpWritesEnabled:false,
+            });
+          }
+
+          if (
+            actionType !== OPERATIONAL_WRITE_ACTION
+            || String(payload.employeeId ?? "").trim() !== "people"
+            || payload.operationalWriteProfile !== OPERATIONAL_WRITE_PROFILE
+          ) {
+            return json({ ok: false, error: "operational_write_scope_denied" }, 403);
+          }
+
+          const executionJobId = String(payload.executionJobId ?? "").trim();
+          const intentId = String(payload.intentId ?? "").trim();
+          const approvalId = String(payload.approvalId ?? "").trim();
+          const idempotencyKey = String(payload.idempotencyKey ?? "").trim();
+          const requestedByHash = String(payload.requestedByHash ?? "").trim().toLowerCase();
+          const approvedByHash = String(payload.approvedByHash ?? "").trim().toLowerCase();
+          const input = payload.input && typeof payload.input === "object" && !Array.isArray(payload.input)
+            ? payload.input as Record<string, unknown>
+            : {};
+
+          const expectedKeys = [
+            "displayName","endMonth","engagementType","expectedRevision","functionName",
+            "id","notes","roleTitle","sourceReference","startMonth",
+          ].sort().join(",");
+          const inputKeys = Object.keys(input).sort().join(",");
+          const expectedRevision = Number(input.expectedRevision);
+          const startMonth = input.startMonth == null ? null : Number(input.startMonth);
+          const endMonth = input.endMonth == null ? null : Number(input.endMonth);
+          const expectedSourceReference = `VAOS|${intentId}|${executionJobId}`;
+
+          if (
+            !executionJobId
+            || !intentId
+            || !approvalId
+            || idempotencyKey.length < 4
+            || idempotencyKey.length > 160
+            || !/^[0-9a-f]{64}$/.test(requestedByHash)
+            || !/^[0-9a-f]{64}$/.test(approvedByHash)
+            || requestedByHash === approvedByHash
+            || inputKeys !== expectedKeys
+            || typeof input.id !== "string"
+            || !input.id.trim()
+            || !Number.isInteger(expectedRevision)
+            || expectedRevision < 1
+            || typeof input.displayName !== "string"
+            || !input.displayName.trim()
+            || typeof input.functionName !== "string"
+            || !input.functionName.trim()
+            || typeof input.roleTitle !== "string"
+            || !input.roleTitle.trim()
+            || !["employee","contractor","consultant","planned_role"].includes(String(input.engagementType ?? ""))
+            || (startMonth !== null && (!Number.isInteger(startMonth) || startMonth < 1 || startMonth > 36))
+            || (endMonth !== null && (!Number.isInteger(endMonth) || endMonth < 1 || endMonth > 36))
+            || (startMonth !== null && endMonth !== null && endMonth < startMonth)
+            || input.sourceReference !== expectedSourceReference
+            || typeof input.notes !== "string"
+          ) {
+            return json({ ok: false, error: "operational_write_input_invalid" }, 422);
+          }
+
+          const claimed = await sql.query<{ claimed: boolean }>(
             "select claim_vyndi_vaos_bridge_nonce($1,$2,$3,$4,$5::timestamptz) as claimed",
-            [nonce,keyId,bodySha256,actionType,expiresAt],
+            [nonce, keyId, bodySha256, actionType, expiresAt],
           );
-          if (claimed[0]?.claimed !== true)
-            return json({ok:false,error:"replay_detected"},409);
-          const contentSha = await sha256Hex(input.content);
-          const sourceReference = `VAOS|${input.missionId}|${input.intentId}`;
-          const rows = await sql.query<{result:Record<string,unknown>}>(
-            "select persist_vaos_internal_draft($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as result",
+          if (claimed[0]?.claimed !== true) {
+            return json({ ok: false, error: "replay_detected" }, 409);
+          }
+
+          const rows = await sql.query<{ result: Record<string, unknown> }>(
+            `select execute_vaos_people_master_draft_change(
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+            ) as result`,
             [
-              input.recordId,input.intentId,input.executionJobId,input.idempotencyKey,
-              input.approvalId,input.category,input.title,input.content,contentSha,sourceReference,
+              executionJobId,
+              intentId,
+              approvalId,
+              idempotencyKey,
+              requestedByHash,
+              approvedByHash,
+              OPERATIONAL_WRITE_PROFILE,
+              String(input.id).trim(),
+              expectedRevision,
+              String(input.displayName),
+              String(input.functionName),
+              String(input.roleTitle),
+              String(input.engagementType),
+              startMonth,
+              endMonth,
+              String(input.sourceReference),
+              String(input.notes),
             ],
           );
-          const receipt=rows[0]?.result;
-          if (!receipt || receipt.status!=="DRAFT_PERSISTED" ||
-              receipt.recordId!==input.recordId ||
-              receipt.contentSha256!==contentSha ||
-              receipt.classification!=="INTERNAL_DRAFT" ||
-              receipt.state!==input.state ||
-              receipt.revision!==1)
-            return json({ok:false,error:"internal_draft_readback_failed"},503);
+          const result = rows[0]?.result;
+          if (
+            !result
+            || result.outcome !== "EXECUTED"
+            || result.finalState !== "draft"
+            || result.resourceId !== String(input.id).trim()
+            || Number(result.initialRevision) !== expectedRevision
+            || Number(result.finalRevision) <= expectedRevision
+          ) {
+            return json({ ok: false, error: "operational_write_verification_failed" }, 500);
+          }
+
           return json({
-            ok:true,protocolVersion:payload.protocolVersion,
-            actionType,effectClass:"internal-draft-mutation",
-            readOnly:false,sourceAuthority:"persist_vaos_internal_draft",
-            classification:"INTERNAL_DRAFT",
-            recordId:input.recordId,category:input.category,
-            state:receipt.state,revision:receipt.revision,
-            idempotencyReplay:receipt.replay===true,
-            contentSha256:contentSha,bodySha256,nonce,
-            externalDispatchExecuted:false,purchaseCommitted:false,
-            operationalErpWritesEnabled:false,
+            ok: true,
+            protocolVersion: payload.protocolVersion,
+            actionType,
+            effectClass: "operational-mutation",
+            sourceAuthority: "savePeopleRecordDraft",
+            operationalWrite: true,
+            operationalWriteProfile: OPERATIONAL_WRITE_PROFILE,
+            readOnly: false,
+            nonce,
+            bodySha256,
+            resourceId: result.resourceId,
+            outcome: result.outcome,
+            finalState: result.finalState,
+            initialRevision: result.initialRevision,
+            finalRevision: result.finalRevision,
+            replay: result.replay === true,
           });
         }
 
