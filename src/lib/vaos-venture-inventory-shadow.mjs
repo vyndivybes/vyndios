@@ -1,6 +1,6 @@
 /**
- * A01 read-only accounting shadow. This module is NOT wired into the signed
- * VAOS bridge: no authenticated tenant principal or source-record tenant
+ * A01 read-only accounting shadow. This query supports internal venture-separated observations.
+ * No authenticated legal tenant principal or source-record tenant
  * lineage has been commissioned. No stock/ATP/PO/shortage authorization.
  *
  * Legacy vyndi_inventory_balance joins SKU+unit across different ventures.
@@ -46,6 +46,7 @@ SELECT (SELECT count(*)::integer FROM isolated) AS source_count,
        OR unit IS NULL OR btrim(unit) = '') AS invalid_identity_count,
   (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.venture,p.sku,p.unit),'[]'::jsonb)
     FROM page p) AS records,
+  (SELECT encode(sha256(convert_to(coalesce(jsonb_agg(to_jsonb(i) ORDER BY i.venture,i.sku,i.unit),'[]'::jsonb)::text,'UTF8')),'hex') FROM isolated i) AS scope_fingerprint,
   pg_current_snapshot()::text AS source_mvcc_snapshot,
   transaction_timestamp() AS extracted_at`;
 

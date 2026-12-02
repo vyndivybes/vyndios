@@ -3,7 +3,8 @@ import {VAOS_WIP_ATOMIC_SOURCE_SQL, assertVaosWipSource} from "@/lib/vaos-wip-so
 import {validateInternalDraftWrite, VAOS_INTERNAL_DRAFT_ACTION} from "@/lib/vaos-internal-draft-write";
 import { readManagingDirectorIdentityEvidence } from "@/lib/vaos-md-identity-read.mjs";
 import { readVaosIsolationDiagnostics } from "@/lib/vaos-isolation-diagnostics.mjs";
-import {A01_SINGLE_VENTURE_GUARD_CTE,assertSingleVentureSource,assertShortageVentureSource} from "@/lib/vaos-single-venture-source-guard";
+import {A01_SINGLE_VENTURE_GUARD_CTE,assertShortageVentureSource} from "@/lib/vaos-single-venture-source-guard";
+import {VYNDI_VENTURE_INVENTORY_SHADOW_SQL} from "@/lib/vaos-venture-inventory-shadow.mjs";
 import { createFileRoute } from "@tanstack/react-router";
 import { getSql } from "@/lib/db";
 import {readEnterpriseBi} from "@/lib/vaos-enterprise-bi-read";
@@ -193,27 +194,14 @@ async function executeRead(
       sourceMvccSnapshot:snapshot.source_mvcc_snapshot});
   }
   if (actionType === "INVENTORY.OBSERVE_STOCK") {
-    const [snapshot] = await sql.query<{source_count: number; records: unknown[]; extracted_at: string;scope_fingerprint:string;source_mvcc_snapshot:string; venture_count:number}>(
-      `WITH ${A01_SINGLE_VENTURE_GUARD_CTE}, eligible AS MATERIALIZED (
-         SELECT sku,unit,quantity_balance,inventory_value_inr,weighted_average_cost_inr,
-                first_movement_at,last_movement_at FROM vyndi_inventory_balance
-       ), page AS (
-         SELECT * FROM eligible ORDER BY sku,unit limit $1
-       )
-       SELECT (SELECT count(*)::integer FROM eligible) AS source_count,
-              (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.sku,p.unit),'[]'::jsonb) FROM page p) AS records,
-              (SELECT venture_count FROM venture_guard) AS venture_count,
-              (SELECT encode(sha256(convert_to(
-                   coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.sku,e.unit),
-                     '[]'::jsonb)::text,'UTF8')),'hex')
-                 FROM eligible e) AS scope_fingerprint,
-              pg_current_snapshot()::text AS source_mvcc_snapshot,
-              transaction_timestamp() AS extracted_at`,
-      [limit],
+    // Internal venture is a stock dimension, not legal tenant authority.
+    // Same-snapshot full outer join retains quantity-only and value-only rows.
+    const [snapshot] = await sql.query<{source_count:number; records:unknown[]; extracted_at:string;scope_fingerprint:string;source_mvcc_snapshot:string;invalid_identity_count:number}>(
+      VYNDI_VENTURE_INVENTORY_SHADOW_SQL,[limit],
     );
-    assertSingleVentureSource(snapshot?.venture_count);
-    if (!snapshot || !Array.isArray(snapshot.records)) throw Error("VYNDI_ONTOLOGY_INVENTORY_SOURCE_INVALID");
-    return createOntologyReadReceipt({sourceKind:"inventory",records:snapshot.records,
+    if (!snapshot || !Array.isArray(snapshot.records) || snapshot.invalid_identity_count!==0)
+      throw Error("VYNDI_ONTOLOGY_INVENTORY_SOURCE_INVALID");
+    return createOntologyReadReceipt({sourceKind:"inventory",inventoryScope:"vyndi_inventory_by_venture:observation_v2",records:snapshot.records,
       sourceCount:Number(snapshot.source_count),limit,asOf:new Date(snapshot.extracted_at).toISOString(),
       sourceScopeFingerprint:snapshot.scope_fingerprint,
       sourceMvccSnapshot:snapshot.source_mvcc_snapshot});

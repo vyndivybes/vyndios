@@ -79,7 +79,8 @@ test("A01 open PO query uses canonical database-constrained status part_received
 
 test("A01 external count witness SQL is read-only, scoped, and uses exact same canonical PO statuses",async()=>{
  const sql=await readFile(resolve(root,"scripts/vaos-a01-external-count-witness.sql"),"utf8");
- assert.match(sql,/vyndi_inventory_balance/);
+ assert.match(sql,/inventory_scope AS MATERIALIZED/);
+ assert.match(sql,/q\.venture=v\.venture/);
  assert.match(sql,/vyndi_live_job_card_requirements/);
  assert.match(sql,/vyndi_purchase_orders/);
  assert.match(sql,/p\.status IN \('draft','pending_approval','approved','issued','part_received'\)/);
@@ -155,9 +156,11 @@ test("A01 signed bridge builds per-scope fingerprints and MVCC token from same S
   bridge.split('if (actionType === "INVENTORY.OBSERVE_STOCK") {')[1]
    .split('if (actionType === "PRODUCTION.OBSERVE_WIP")')[0]
  ];
- for(const part of segments){
-  assert.match(part,/sha256\(convert_to\(/);
-  assert.match(part,/pg_current_snapshot\(\)::text/i);
+ const stockSql=await readFile(resolve(root,'src/lib/vaos-venture-inventory-shadow.mjs'),'utf8');
+ for(const [index,part] of segments.entries()){
+  const sql=index===2?stockSql:part;
+  assert.match(sql,/sha256\(convert_to\(/);
+  assert.match(sql,/pg_current_snapshot\(\)::text/i);
   assert.match(part,/sourceScopeFingerprint:snapshot\.scope_fingerprint/);
   assert.match(part,/sourceMvccSnapshot:snapshot\.source_mvcc_snapshot/);
   assert.match(part,/sourceCount:Number\(snapshot\.source_count\)/);
@@ -174,4 +177,12 @@ test("A01 independent direct database witness has SAME statement scope digests, 
  assert.match(sql,/false AS source_revision_certified/i);
  assert.match(sql,/WHERE p\.status IN \('draft','pending_approval','approved','issued','part_received'\)/);
  assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|GRANT|EXECUTE)\b/i);
+});
+
+test('venture inventory receipt keeps same SKU and unit separate and rejects missing or duplicate venture identities',async()=>{
+ const a={venture:'A',sku:'S',unit:'ea',quantity_balance:12};const b={...a,venture:'B',quantity_balance:-7};
+ const input={...sample,inventoryScope:'vyndi_inventory_by_venture:observation_v2',records:[a,b],sourceCount:2};
+ const v=await createOntologyReadReceipt(input);assert.equal(v.sourceScope,'vyndi_inventory_by_venture:observation_v2');assert.equal(v.sourceCount,2);assert.equal(v.actionAuthorized,false);
+ for(const records of [[a,a],[a,{sku:'S',unit:'ea'}],[a,{...b,venture:' '}]])await assert.rejects(()=>createOntologyReadReceipt({...input,records}));
+ await assert.rejects(()=>createOntologyReadReceipt({...sample,records:[a]}));
 });
