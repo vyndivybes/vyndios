@@ -30,9 +30,14 @@ test('current full schema + both unreleased A01 candidates, no business changes 
  const migrations=pendingMigrations(await readdir('migrations'),[]);
  for(const m of migrations)await apply('migrations/'+m.path);
  console.log('Current root migrations applied: '+migrations.length);
+ const installed=(await db.query("SELECT generation_id,revision::text FROM vyndi_vaos_authority.source_revision WHERE source_key='A01_ONTOLOGY_V1'")).rows[0];
+ assert.ok(installed?.generation_id,'deployable root migrations must establish the forward revision witness');
+ assert.equal(installed.revision,'0','no fabricated historical revision');
+ assert.equal(await readFile('migrations/0220_a01_forward_source_revision.sql','utf8'),await readFile('scripts/fixtures/a01-candidate/0196_vaos_source_revision_witness.sql','utf8'),'production and rehearsed witness must be byte-identical');
  await seedCapabilityFixture(db,{operatingPlan:{testOnly:true}});
  const snapshot=async()=>Promise.all(tables.map(async table=>(await db.query("SELECT count(*)::int n,md5(coalesce(string_agg(to_jsonb(t)::text,',' ORDER BY to_jsonb(t)::text),'')) digest FROM public."+table+" t")).rows[0]));
  const before=await snapshot();
+ const seedRevision=Number((await db.query("SELECT revision FROM vyndi_vaos_authority.source_revision")).rows[0].revision);
  const fixtures=(await readdir('scripts/fixtures/a01-candidate')).filter(n=>n.endsWith('.sql')).sort();
  assert.equal(fixtures.length,5);
  for(const name of fixtures)await apply('scripts/fixtures/a01-candidate/'+name);
@@ -70,16 +75,16 @@ test('current full schema + both unreleased A01 candidates, no business changes 
   }finally{await reader.end();}
  });
  const revision=async()=>Number((await db.query("SELECT revision FROM vyndi_vaos_authority.source_revision")).rows[0].revision);
- assert.equal(await revision(),0);
+ assert.equal(await revision(),seedRevision);
  const hooks=await db.query("SELECT tgrelid::regclass::text name,tgenabled FROM pg_trigger WHERE tgname='trg_vyndi_a01_source_revision' ORDER BY name");
  assert.deepEqual(hooks.rows.map(r=>r.name).sort(),[...tables].sort());
  assert.ok(hooks.rows.every(r=>r.tgenabled==='A'));
  await db.query('BEGIN');
  try{
   await db.query("UPDATE public.epr_production_job_cards SET updated_by=updated_by WHERE id='CAP-TEST-CARD-1'");
-  assert.equal(await revision(),1);
+  assert.equal(await revision(),seedRevision+1);
  }finally{await db.query('ROLLBACK');}
- assert.equal(await revision(),0);
+ assert.equal(await revision(),seedRevision);
  assert.deepEqual(await snapshot(),before);
 
  await t.test('real-schema concurrent writes serialize, abort and keep pinned reads coherent',async()=>{
