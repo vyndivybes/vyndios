@@ -108,7 +108,20 @@ async function executeRead(
     // Repository-pinned engineering authority graph; never current ERP release authority.
     return projectVedmAuthorityGraphForVaos(new Date().toISOString().slice(0,10));
   }
-  if (actionType === "ORCHESTRATOR.OBSERVE_ENTERPRISE_BI") return readEnterpriseBi(sql,input);
+  if (actionType === "ORCHESTRATOR.OBSERVE_ENTERPRISE_BI") {
+    const packet=await readEnterpriseBi(sql,input);
+    if(packet.scope!=='all'||input.executiveOnly===true)return packet;
+    // Reuse the same signed founder read boundary; no new write or role grant.
+    // Independent planning availability must not suppress department evidence.
+    try {
+      const [{readApprovedOperatingProjection},{buildModelWithInputs},{buildAccountingModel}]=await Promise.all([
+        import("@/lib/vaos-approved-operating-projection"),import("@/lib/finance/model"),import("@/lib/finance/accounting")
+      ]);
+      return {...packet,approvedOperatingProjection:await readApprovedOperatingProjection(sql,buildModelWithInputs,buildAccountingModel)};
+    }catch{
+      return {...packet,approvedOperatingProjection:{schemaVersion:'VYNDI_APPROVED_OPERATING_PROJECTION_V1',status:'UNAVAILABLE',readOnly:true}};
+    }
+  }
 
   if (actionType === "PROJECT.OBSERVE_SCHEDULE") {
     const {projectId}=validateScheduleProjectInput(input);
