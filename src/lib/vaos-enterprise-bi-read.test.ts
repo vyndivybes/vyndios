@@ -169,3 +169,19 @@ test("dispatch BI groups once per shipment and treats void-only invoices as not 
  assert.match(dispatchSql,/invoice_status\s*=\s*'issued'/i);
  assert.doesNotMatch(dispatchSql,/group\s+by\s+status\s*,\s*invoice_status/i);
 });
+
+test("approved operating projection preserves exact plan revision, modeled values, and missing closed actuals",async()=>{
+ const {readApprovedOperatingProjection}=await import("./vaos-approved-operating-projection.ts");
+ const record={id:"PLAN-1",revision:10,horizon_months:36,scenario:"stress",draw_standby:true,approved_at:"2026-11-22T15:14:51Z",finance_json:{operatingPlan:{horizonStart:"2026-09",horizonMonths:36,cashFloorLakh:3}},accounting_json:{}};
+ const model=(_scenario:unknown,_standby:unknown,_finance:unknown)=>Array.from({length:36},(_,i)=>({m:i+1,units:i,revenue:i,cogs:i/2,capex:1,funding:2}));
+ const account=(rows:ReturnType<typeof model>,_accounting:unknown)=>rows.map(r=>({m:r.m,grossProfit:r.revenue-r.cogs,opex:1,ebitda:0,netProfit:0,closingCash:3,operatingCashFlow:0,investingCashFlow:0,financingCashFlow:0,receivables:0,payables:0,inventory:0,balanceCheck:0}));
+ const sql={query:async(statement:string)=>statement.includes("vyndi_plan_revisions")?[record]:[]};
+ const p=await readApprovedOperatingProjection(sql as never,model as never,account as never);
+ assert.equal(p.status,"MODELED_APPROVED_PLAN");
+ if(p.status!=="MODELED_APPROVED_PLAN")throw Error();
+ assert.equal(p.revision,10);assert.equal(p.approvedScenario,"stress");assert.equal(p.scenarios.length,3);
+ assert.equal(p.scenarios[0].months.length,36);assert.equal(p.scenarios[0].months[1].revenueInr,100000);
+ assert.equal(p.closedDemand.length,0);
+ const unavailable=await readApprovedOperatingProjection({query:async()=>[]} as never,model as never,account as never);
+ assert.equal(unavailable.status,"UNAVAILABLE");
+});
