@@ -38,6 +38,28 @@ export async function readApprovedOperatingProjection(sql:Sql,buildModel:Model,b
    closedDemandStatus=closedDemand.length===closes.length?'OBSERVED':'UNAVAILABLE';
    if(closedDemandStatus==='UNAVAILABLE')closedDemand=[];
   }catch{/* Missing close evidence is independent of approved plan. */}
-  return {schemaVersion:'VYNDI_APPROVED_OPERATING_PROJECTION_V1' as const,status:'MODELED_APPROVED_PLAN' as const,readOnly:true,planId:p.id,revision:Number(p.revision),approvedAt:p.approved_at,approvedScenario:p.scenario,horizonStart:plan.horizonStart,horizonMonths:36,cashFloorInr:money(plan.cashFloorLakh),scenarios,closedDemand,closedDemandStatus,forecastStatus:'SCENARIO_PROJECTION_NOT_EMPIRICAL_FORECAST',observedAt:new Date().toISOString()};
+  // Management records are source-relative months, not automatically aligned
+  // calendar closes. Preserve verification state and nulls, omit source text
+  // which may contain bank identifiers or personal data.
+  let managementActuals:Record<string,unknown>[]=[];
+  let managementActualsStatus:'OBSERVED'|'UNAVAILABLE'='UNAVAILABLE';
+  try{
+   const recorded=await sql.query<Record<string,unknown>>(`select plan_month,revision,verified,updated_at::text,
+    revenue,units,cogs,opex,closing_cash,inventory,receivables,payables
+    from vyndi_monthly_actuals where plan_month between 1 and 36 order by plan_month`);
+   const asNumber=(v:unknown)=>v===null||v===undefined||v===''?null:finite(Number(v));
+   const asMoney=(v:unknown)=>money(asNumber(v));
+   managementActuals=recorded.map(r=>{
+    const verified=r.verified===true;
+    return {planMonth:Number(r.plan_month),revision:Number(r.revision),verified,updatedAt:r.updated_at,
+     units:verified?asNumber(r.units):null,revenueInr:verified?asMoney(r.revenue):null,
+     cogsInr:verified?asMoney(r.cogs):null,opexInr:verified?asMoney(r.opex):null,
+     closingCashInr:verified?asMoney(r.closing_cash):null,inventoryInr:verified?asMoney(r.inventory):null,
+     receivablesInr:verified?asMoney(r.receivables):null,payablesInr:verified?asMoney(r.payables):null};
+   });
+   managementActualsStatus='OBSERVED';
+  }catch{/* No management value inferred. */}
+  const baselineMilestones=Object.entries(plan.milestoneMonths??{}).filter(([k,v])=>['foundation','engineeringBaseline','prototypeValidation','toolingPilot','commercialLaunch'].includes(k)&&Number.isInteger(v)&&v>=1&&v<=36).map(([id,month])=>({id,planMonth:month,month:monthAt(plan.horizonStart,month-1)}));
+  return {schemaVersion:'VYNDI_APPROVED_OPERATING_PROJECTION_V1' as const,status:'MODELED_APPROVED_PLAN' as const,readOnly:true,planId:p.id,revision:Number(p.revision),approvedAt:p.approved_at,approvedScenario:p.scenario,horizonStart:plan.horizonStart,horizonMonths:36,cashFloorInr:money(plan.cashFloorLakh),scenarios,baselineMilestones,closedDemand,closedDemandStatus,managementActuals,managementActualsStatus,forecastStatus:'SCENARIO_PROJECTION_NOT_EMPIRICAL_FORECAST',observedAt:new Date().toISOString()};
  }catch{return unavailable();}
 }
