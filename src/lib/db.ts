@@ -10,9 +10,14 @@ export type SqlRow = Record<string, JsonValue>;
  * Minimal shared SQL surface. This interface is client-safe; the actual pg/PGLite
  * implementation lives exclusively in `db.server.ts`.
  */
+export interface SqlSessionOptions {
+  maxClients?: number;
+}
+
 export interface Sql {
   <T = SqlRow>(strings: TemplateStringsArray, ...values: unknown[]): Promise<T[]>;
   query<T = SqlRow>(text: string, params?: unknown[]): Promise<T[]>;
+  withSession?<T>(work: (sql: Sql) => Promise<T>, options?: SqlSessionOptions): Promise<T>;
 }
 
 async function syncCloudflareRuntimeEnv(): Promise<void> {
