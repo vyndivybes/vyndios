@@ -9,7 +9,7 @@ import {
   resolvePostgresTransport,
   type PostgresTransport,
 } from "./postgres-runtime";
-import type { Sql, SqlRow, SqlTransactionOptions } from "./db.ts";
+import type { Sql, SqlRow, SqlSessionOptions, SqlTransactionOptions } from "./db.ts";
 
 const globalRef = globalThis as typeof globalThis & {
   __pgliteInstance__?: Promise<import("@electric-sql/pglite").PGlite>;
@@ -267,6 +267,94 @@ export async function withSqlTransactionServer<T>(
   }
 }
 
+function isConnectionLevelPgError(error: unknown): boolean {
+  const code = sqlStateOf(error);
+  if (!code) return true;
+  return code.startsWith("08") || code.startsWith("57");
+}
+
+function createBoundedPostgresSessionRunner(transport: PostgresTransport) {
+  return async function withPostgresSession<T>(
+    work: (sql: Sql) => Promise<T>,
+    options: SqlSessionOptions = {},
+  ): Promise<T> {
+    const { Client, types } = await import("pg");
+    types.setTypeParser(OID_INT8, Number);
+    types.setTypeParser(OID_DATE, identity);
+    types.setTypeParser(OID_INTERVAL, identity);
+
+    const maxClients = Math.max(1, Math.min(4, Math.floor(options.maxClients ?? 1)));
+    const idle: InstanceType<typeof Client>[] = [];
+    const all = new Set<InstanceType<typeof Client>>();
+    const waiters: Array<(client: InstanceType<typeof Client>) => void> = [];
+    let connecting = 0;
+
+    const acquire = async (): Promise<InstanceType<typeof Client>> => {
+      const existing = idle.pop();
+      if (existing) return existing;
+      if (all.size + connecting < maxClients) {
+        connecting += 1;
+        try {
+          const client = new Client({
+            connectionString: transport.connectionString,
+            connectionTimeoutMillis: 10_000,
+          });
+          await timeStage("db.connect", () => client.connect());
+          all.add(client);
+          return client;
+        } finally {
+          connecting -= 1;
+        }
+      }
+      return new Promise((resolve) => waiters.push(resolve));
+    };
+
+    const release = (client: InstanceType<typeof Client>, healthy: boolean) => {
+      if (!healthy) {
+        all.delete(client);
+        void timeStage("db.close", () => client.end()).catch(() => undefined);
+        const nextWaiter = waiters.shift();
+        if (nextWaiter) {
+          void acquire().then(nextWaiter);
+        }
+        return;
+      }
+      const nextWaiter = waiters.shift();
+      if (nextWaiter) {
+        nextWaiter(client);
+      } else {
+        idle.push(client);
+      }
+    };
+
+    const sessionSql = toSql(async <R>(text: string, params: unknown[]) => {
+      const client = await acquire();
+      let healthy = true;
+      try {
+        const res = await timeStage("db.query", () => client.query(text, params));
+        return res.rows as R[];
+      } catch (error) {
+        if (isConnectionLevelPgError(error)) healthy = false;
+        throw error;
+      } finally {
+        release(client, healthy);
+      }
+    });
+    sessionSql.withSession = <U>(inner: (s: Sql) => Promise<U>) => inner(sessionSql);
+
+    try {
+      return await work(sessionSql);
+    } finally {
+      const toClose = [...all];
+      all.clear();
+      idle.length = 0;
+      await Promise.allSettled(
+        toClose.map((client) => timeStage("db.close", () => client.end()).catch(() => undefined)),
+      );
+    }
+  };
+}
+
 async function createPostgresSql(transport: PostgresTransport): Promise<Sql> {
   const { Client, types } = await import("pg");
   types.setTypeParser(OID_INT8, Number);
@@ -274,7 +362,7 @@ async function createPostgresSql(transport: PostgresTransport): Promise<Sql> {
   types.setTypeParser(OID_INTERVAL, identity);
 
   const withPostgresPermit = createRequestPostgresLimiter();
-  return toSql(async <T>(text: string, params: unknown[]) =>
+  const sql = toSql(async <T>(text: string, params: unknown[]) =>
     withPostgresPermit(async () => {
       const client = new Client({
         connectionString: transport.connectionString,
@@ -289,6 +377,8 @@ async function createPostgresSql(transport: PostgresTransport): Promise<Sql> {
       }
     }),
   );
+  sql.withSession = createBoundedPostgresSessionRunner(transport);
+  return sql;
 }
 
 async function createPgliteSql(): Promise<Sql> {
