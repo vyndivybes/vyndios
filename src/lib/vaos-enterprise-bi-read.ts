@@ -219,40 +219,77 @@ export async function readEnterpriseBi(sql:Sql,input:Record<string,unknown>){
    interpretation:['Current canonical CRM, HR and dispatch counts are aggregate records, not future forecasts or employee/customer performance certificates.']};
  }
  const selected=(scope.employeeId==="all"?Object.keys(VYNDI_BI_DEPARTMENTS):[scope.employeeId]) as Employee[];
- const results=[];
- // Bound database work on the existing free infrastructure. Each source fails
- // independently. No 16-way fanout into the request-scoped connection pool.
- for(const employeeId of selected){
+ const primaryOnly=input.primaryOnly===true;
+ const departmentTables=selected.map(employeeId=>{
   const meta=VYNDI_BI_DEPARTMENTS[employeeId];
-  const sources=[];
-  for(const table of [meta.table,...VYNDI_BI_RELATED[employeeId]]){
-   try{sources.push(await readOne(sql,employeeId,scope.from,scope.to,
-    scope.sourceTable&&scope.sourceTable!==table?0:scope.offset,
-    scope.employeeId==='all'?Math.min(scope.limit,5):scope.limit,table));}
-   catch{sources.push({status:'UNAVAILABLE' as const,sourceTable:table,reason:'Source query unavailable; counts unknown.'});}
+  return primaryOnly?[meta.table]:[meta.table,...VYNDI_BI_RELATED[employeeId]];
+ });
+ const deptSources:Array<Array<Awaited<ReturnType<typeof readOne>>|{status:'UNAVAILABLE';sourceTable:string;reason:string}>>=
+  departmentTables.map(tables=>new Array(tables.length));
+ const tasks:Array<{deptIdx:number;srcIdx:number;employeeId:Employee;table:string;offset:number;limit:number}>=[];
+ for(let deptIdx=0;deptIdx<selected.length;deptIdx+=1){
+  const employeeId=selected[deptIdx];
+  const tables=departmentTables[deptIdx];
+  for(let srcIdx=0;srcIdx<tables.length;srcIdx+=1){
+   const table=tables[srcIdx];
+   tasks.push({
+    deptIdx,srcIdx,employeeId,table,
+    offset:scope.sourceTable&&scope.sourceTable!==table?0:scope.offset,
+    limit:scope.employeeId==='all'?Math.min(scope.limit,5):scope.limit,
+   });
   }
+ }
+ const useBoundedSession=typeof sql.withSession==='function';
+ const maxClients=selected.length>1?4:1;
+ const executeAll=async (activeSql:Sql)=>{
+  if(useBoundedSession&&tasks.length>1){
+   let cursor=0;
+   const workerCount=Math.min(maxClients,tasks.length);
+   await Promise.all(Array.from({length:workerCount},async ()=>{
+    while(cursor<tasks.length){
+     const task=tasks[cursor++];
+     try{deptSources[task.deptIdx][task.srcIdx]=await readOne(activeSql,task.employeeId,scope.from,scope.to,task.offset,task.limit,task.table);}
+     catch{deptSources[task.deptIdx][task.srcIdx]={status:'UNAVAILABLE' as const,sourceTable:task.table,reason:'Source query unavailable; counts unknown.'};}
+    }
+   }));
+  }else{
+   for(const task of tasks){
+    try{deptSources[task.deptIdx][task.srcIdx]=await readOne(activeSql,task.employeeId,scope.from,scope.to,task.offset,task.limit,task.table);}
+    catch{deptSources[task.deptIdx][task.srcIdx]={status:'UNAVAILABLE' as const,sourceTable:task.table,reason:'Source query unavailable; counts unknown.'};}
+   }
+  }
+  let bpc;
+  try{
+   const learning=await buildForecastLearningFromSql(activeSql,{from:scope.from,to:scope.to});
+   bpc={status:learning.samples?'CLOSED_PERIOD_COMPARISON':'UNAVAILABLE',
+    scope:'ENTERPRISE_PRODUCT_DEMAND_NOT_EMPLOYEE_OUTPUT',
+    source:'IMMUTABLE_APPROVED_PLAN_VINTAGES_AND_GOVERNED_PERIOD_CLOSES',
+    planUnits:learning.samples?learning.planUnits:null,actualUnits:learning.samples?learning.actualUnits:null,
+    varianceUnits:learning.samples?learning.actualUnits-learning.planUnits:null,
+    rows:learning.rows.slice(0,108),completeRows:learning.rows.length<=108,
+    forecastAssessment:{status:learning.available?'BACKTEST_AVAILABLE':'UNAVAILABLE',
+     reason:learning.reason,minimumClosedPeriods:learning.minimumClosedPeriods,closedPeriods:learning.closedPeriods,
+     wapePct:learning.wapePct,biasPct:learning.biasPct,
+     futureDeliveryForecast:'UNAVAILABLE_NOT_INDEPENDENTLY_QUALIFIED'},
+    note:'Whole closed periods contained in selected dates; later close revisions are excluded. This measures product-demand plan vs actual, not employee productivity or manufacturing yield.'};
+  }catch{bpc={status:'UNAVAILABLE',reason:'Governed vintage or period-close evidence unavailable; plan, actual and forecast unknown.'};}
+  return bpc;
+ };
+ // Reuse a bounded request-local Postgres session (<=4 connections, closed on exit)
+ // so employee=all never opens 53+ separate Hyperdrive TCP connections per request.
+ const businessPlanComparison=useBoundedSession
+  ? await sql.withSession!(executeAll,{maxClients})
+  : await executeAll(sql);
+ const results=selected.map((employeeId,deptIdx)=>{
+  const meta=VYNDI_BI_DEPARTMENTS[employeeId];
+  const sources=deptSources[deptIdx];
   const primary=sources[0];
-  results.push({...primary,employeeId,department:meta.label,sources,
+  return {...primary,employeeId,department:meta.label,sources,
    coverage:{status:sources.every(s=>s.status==='OBSERVED')?'OBSERVED':'PARTIAL_OR_UNAVAILABLE',
     observed:sources.filter(s=>s.status==='OBSERVED').length,expected:sources.length},
    planVsActual:{status:'UNAVAILABLE',reason:'No approved comparable departmental business baseline joined to these records. Approved VAOS work baselines are reported separately.'},
-   audit:{status:'NOT_INDEPENDENTLY_AUDITED',reason:'Source statuses and exception ledgers are evidence for review. Independent departmental reviews and CAPA retests are in the workforce assurance report.'}});
- }
- let businessPlanComparison;
- try{
-  const learning=await buildForecastLearningFromSql(sql,{from:scope.from,to:scope.to});
-  businessPlanComparison={status:learning.samples?'CLOSED_PERIOD_COMPARISON':'UNAVAILABLE',
-   scope:'ENTERPRISE_PRODUCT_DEMAND_NOT_EMPLOYEE_OUTPUT',
-   source:'IMMUTABLE_APPROVED_PLAN_VINTAGES_AND_GOVERNED_PERIOD_CLOSES',
-   planUnits:learning.samples?learning.planUnits:null,actualUnits:learning.samples?learning.actualUnits:null,
-   varianceUnits:learning.samples?learning.actualUnits-learning.planUnits:null,
-   rows:learning.rows.slice(0,108),completeRows:learning.rows.length<=108,
-   forecastAssessment:{status:learning.available?'BACKTEST_AVAILABLE':'UNAVAILABLE',
-    reason:learning.reason,minimumClosedPeriods:learning.minimumClosedPeriods,closedPeriods:learning.closedPeriods,
-    wapePct:learning.wapePct,biasPct:learning.biasPct,
-    futureDeliveryForecast:'UNAVAILABLE_NOT_INDEPENDENTLY_QUALIFIED'},
-   note:'Whole closed periods contained in selected dates; later close revisions are excluded. This measures product-demand plan vs actual, not employee productivity or manufacturing yield.'};
- }catch{businessPlanComparison={status:'UNAVAILABLE',reason:'Governed vintage or period-close evidence unavailable; plan, actual and forecast unknown.'};}
+   audit:{status:'NOT_INDEPENDENTLY_AUDITED',reason:'Source statuses and exception ledgers are evidence for review. Independent departmental reviews and CAPA retests are in the workforce assurance report.'}};
+ });
  return {schemaVersion:"VYNDI_ENTERPRISE_BI_V1",readOnly:true,
   period:{from:scope.from,to:scope.to},scope:scope.employeeId,
   observedAt:new Date().toISOString(),departments:results,businessPlanComparison,

@@ -185,3 +185,51 @@ test("approved operating projection preserves exact plan revision, modeled value
  const unavailable=await readApprovedOperatingProjection({query:async()=>[]} as never,model as never,account as never);
  assert.equal(unavailable.status,"UNAVAILABLE");
 });
+
+test("primaryOnly=true with employee=all queries only the 16 primary departmental ledgers",async()=>{
+ const queriedTables:string[]=[];
+ const fake={query:async(statement:string)=>{
+  if(statement.includes("with latest_close"))return [];
+  const match=statement.match(/from\s+([a-z0-9_]+)\s+r\)/i);
+  if(match)queriedTables.push(match[1]);
+  return [{summary:[{status:"OPEN",quantity:1,current:1,undated:0,training:0,unknown:1}],records:[]}];
+ }};
+ const result=await readEnterpriseBi(fake as never,{employeeId:"all",from:"2026-10-01",to:"2026-10-15",primaryOnly:true});
+ assert.equal(result.departments.length,16);
+ assert.equal(queriedTables.length,16);
+ assert.ok(result.departments.every(d=>d.sources.length===1&&d.coverage.observed===1&&d.coverage.expected===1));
+});
+
+test("employee=all reuses bounded request-local SQL session and isolates single-source failures",async()=>{
+ let sessionCalls=0;
+ let requestedMaxClients=0;
+ const queriedTables:string[]=[];
+ const innerSql={query:async(statement:string)=>{
+  if(statement.includes("with latest_close"))return [];
+  const match=statement.match(/from\s+([a-z0-9_]+)\s+r\)/i);
+  if(match){
+   queriedTables.push(match[1]);
+   if(match[1]==="vyndi_legal_register")throw new Error("simulated table failure");
+  }
+  return [{summary:[{status:"OPEN",quantity:2,current:2,undated:0,training:0,unknown:2}],records:[]}];
+ }};
+ const outerSql={
+  query:async()=>{throw new Error("outer unpooled query should not be called when withSession exists");},
+  withSession:async<T>(work:(s:typeof innerSql)=>Promise<T>,opts?:{maxClients?:number})=>{
+   sessionCalls+=1;
+   requestedMaxClients=opts?.maxClients??1;
+   return work(innerSql);
+  },
+ };
+ const result=await readEnterpriseBi(outerSql as never,{employeeId:"all",from:"2026-10-01",to:"2026-10-15"});
+ assert.equal(sessionCalls,1);
+ assert.ok(requestedMaxClients>=1&&requestedMaxClients<=4);
+ assert.equal(result.departments.length,16);
+ assert.equal(queriedTables.length,53);
+ const risk=result.departments.find(d=>d.employeeId==="risk");
+ assert.equal(risk?.status,"OBSERVED");
+ assert.equal(risk?.coverage.observed,1);
+ assert.equal(risk?.coverage.expected,2);
+ assert.equal(risk?.coverage.status,"PARTIAL_OR_UNAVAILABLE");
+ assert.deepEqual(result.departments.map(d=>d.employeeId),Object.keys(VYNDI_BI_DEPARTMENTS));
+});

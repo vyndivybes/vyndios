@@ -33,6 +33,12 @@ export async function runtimeSourceSha(): Promise<string | null> {
   }
 }
 
+/** Full Git commit ID for contracts that cannot attribute abbreviated revisions. */
+export async function runtimeSourceCommitSha(): Promise<string | null> {
+  const sha = await runtimeSourceSha();
+  return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
+}
+
 export function emitOperationalEvent(input: OperationalEventInput): void {
   const payload = {
     event: "vyndi.operational",
