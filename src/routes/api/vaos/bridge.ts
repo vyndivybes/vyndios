@@ -1,3 +1,5 @@
+import { observeVaosFactoryRead } from "@/lib/vaos-factory-read-observation";
+import { runtimeSourceCommitSha } from "@/lib/observability/server";
 import { createOntologyReadReceipt } from "@/lib/vaos-ontology-read-receipt";
 import {VAOS_WIP_ATOMIC_SOURCE_SQL, assertVaosWipSource} from "@/lib/vaos-wip-source-read.mjs";
 import {validateInternalDraftWrite, VAOS_INTERNAL_DRAFT_ACTION} from "@/lib/vaos-internal-draft-write";
@@ -43,6 +45,7 @@ const READ_ACTIONS = new Set([
   "PEOPLE.OBSERVE_WORKFORCE",
   "ENGINEERING.OBSERVE_CONFIGURATION",
   "PROJECT.OBSERVE_SCHEDULE",
+  "COPILOT.QUERY_VIBPE",
 ]);
 
 const EXPECTED_EMPLOYEE: Record<string, string> = {
@@ -61,6 +64,7 @@ const EXPECTED_EMPLOYEE: Record<string, string> = {
   "PEOPLE.OBSERVE_WORKFORCE": "people",
   "ENGINEERING.OBSERVE_CONFIGURATION": "engineering-configuration",
   "PROJECT.OBSERVE_SCHEDULE": "project",
+  "COPILOT.QUERY_VIBPE": "knowledge",
 };
 
 const SOURCE_AUTHORITY: Record<string, string> = {
@@ -79,6 +83,7 @@ const SOURCE_AUTHORITY: Record<string, string> = {
   "PEOPLE.OBSERVE_WORKFORCE": "listPeopleOfficeAuthority",
   "ENGINEERING.OBSERVE_CONFIGURATION": "getEngineeringChangeControlState",
   "PROJECT.OBSERVE_SCHEDULE": "readGovernedProgramSchedule",
+  "COPILOT.QUERY_VIBPE": "queryVibpeGovernanceCopilot",
 };
 
 function json(body: unknown, status = 200) {
@@ -106,7 +111,7 @@ async function executeRead(
 ) {
   if (actionType === "KNOWLEDGE.OBSERVE_VEDM_GRAPH") {
     // Repository-pinned engineering authority graph; never current ERP release authority.
-    return projectVedmAuthorityGraphForVaos(new Date().toISOString().slice(0,10));
+    return observeVaosFactoryRead(observedAt => projectVedmAuthorityGraphForVaos(observedAt.slice(0,10)));
   }
   if (actionType === "ORCHESTRATOR.OBSERVE_ENTERPRISE_BI") {
     const packet=await readEnterpriseBi(sql,input);
@@ -247,26 +252,30 @@ async function executeRead(
   }
 
   if (actionType === "PRODUCTION.OBSERVE_WIP") {
-    // Historical cancellation/consumption anomalies invalidate active-WIP
-    // source authority. Never turn a cancelled card into productive progress.
-    // Both exception flags and eligible rows derive from one SQL statement.
-    const rows = await sql.query<{
-      records: unknown[];
-      active_cancelled_traveller: boolean;
-      consumed_cancelled_reservation: boolean;
-    }>(VAOS_WIP_ATOMIC_SOURCE_SQL, [limit]);
-    return assertVaosWipSource(rows[0]);
+    return observeVaosFactoryRead(async () => {
+      // Historical cancellation/consumption anomalies invalidate active-WIP
+      // source authority. Never turn a cancelled card into productive progress.
+      // Both exception flags and eligible rows derive from one SQL statement.
+      const rows = await sql.query<{
+        records: unknown[];
+        active_cancelled_traveller: boolean;
+        consumed_cancelled_reservation: boolean;
+      }>(VAOS_WIP_ATOMIC_SOURCE_SQL, [limit]);
+      return assertVaosWipSource(rows[0]);
+    });
   }
 
   if (actionType === "MAINTENANCE.OBSERVE_ASSET") {
-    const [equipment, workOrders] = await Promise.all([
-      sql.query<{ record: unknown }>("select to_jsonb(e) as record from epr_equipment e limit $1", [limit]),
-      sql.query<{ record: unknown }>("select to_jsonb(w) as record from vyndi_maintenance_work_orders w limit $1", [limit]),
-    ]);
-    return {
-      equipment: equipment.map((row) => row.record),
-      workOrders: workOrders.map((row) => row.record),
-    };
+    return observeVaosFactoryRead(async () => {
+      const [equipment, workOrders] = await Promise.all([
+        sql.query<{ record: unknown }>("select to_jsonb(e) as record from epr_equipment e limit $1", [limit]),
+        sql.query<{ record: unknown }>("select to_jsonb(w) as record from vyndi_maintenance_work_orders w limit $1", [limit]),
+      ]);
+      return {
+        equipment: equipment.map((row) => row.record),
+        workOrders: workOrders.map((row) => row.record),
+      };
+    });
   }
 
   if (actionType === "FINANCE.OBSERVE_LEDGER") {
@@ -296,35 +305,92 @@ async function executeRead(
   }
 
   if (actionType === "ENGINEERING.OBSERVE_CONFIGURATION") {
-    const [changeOrders, baselines, bomReleases, manifests] = await Promise.all([
-      sql.query<{ record: unknown }>(
-        "select to_jsonb(e) as record from vyndi_engineering_change_orders e order by e.updated_at desc limit $1",
-        [limit],
-      ),
-      sql.query<{ record: BaselineSourceRow }>(
-        "select to_jsonb(b) as record from vyndi_engineering_baselines b order by b.updated_at desc limit $1",
-        [limit],
-      ),
-      sql.query<{ id:string;bom_revision:string }>(
-        "select id,bom_revision from vyndi_bom_revision_releases order by released_at desc limit $1",[limit]
-      ),
-      sql.query<{ baseline_id:string;bom_release_id:string|null;finalized:boolean }>(
-        "select baseline_id,bom_release_id,finalized from vyndi_engineering_configuration_manifests order by created_at desc limit $1",[limit]
-      ),
-    ]);
-    const dispositions=classifyEngineeringBaselines({
-      baselines:baselines.map(row=>row.record),bomReleases,manifests
+    return observeVaosFactoryRead(async () => {
+      const [changeOrders, baselines, bomReleases, manifests] = await Promise.all([
+        sql.query<{ record: unknown }>(
+          "select to_jsonb(e) as record from vyndi_engineering_change_orders e order by e.updated_at desc limit $1",
+          [limit],
+        ),
+        sql.query<{ record: BaselineSourceRow }>(
+          "select to_jsonb(b) as record from vyndi_engineering_baselines b order by b.updated_at desc limit $1",
+          [limit],
+        ),
+        sql.query<{ id:string;bom_revision:string }>(
+          "select id,bom_revision from vyndi_bom_revision_releases order by released_at desc limit $1",[limit]
+        ),
+        sql.query<{ baseline_id:string;bom_release_id:string|null;finalized:boolean }>(
+          "select baseline_id,bom_release_id,finalized from vyndi_engineering_configuration_manifests order by created_at desc limit $1",[limit]
+        ),
+      ]);
+      const dispositions=classifyEngineeringBaselines({
+        baselines:baselines.map(row=>row.record),bomReleases,manifests
+      });
+      return {
+        changeOrders: changeOrders.map((row) => row.record),
+        baselines: baselines.map((row,index) => ({
+          ...row.record,
+          release_disposition:dispositions[index].releaseDisposition,
+          record_origin:dispositions[index].recordOrigin,
+          bom_link_qualified:dispositions[index].bomLinkQualified,
+          production_release_qualified:false,
+        })),
+      };
     });
-    return {
-      changeOrders: changeOrders.map((row) => row.record),
-      baselines: baselines.map((row,index) => ({
-        ...row.record,
-        release_disposition:dispositions[index].releaseDisposition,
-        record_origin:dispositions[index].recordOrigin,
-        bom_link_qualified:dispositions[index].bomLinkQualified,
-        production_release_qualified:false,
-      })),
-    };
+  }
+
+  if (actionType === "COPILOT.QUERY_VIBPE") {
+    const rawQuestion = String(input.question ?? "").trim().slice(0, 1800);
+    if (rawQuestion.length < 3 || /[\x00-\x1f\x7f]/.test(rawQuestion)) {
+      throw new Error("VIBPE_QUESTION_REQUIRED");
+    }
+    const question = rawQuestion.replaceAll("\u2019", "'").replaceAll("\u2018", "'").replace(/\s+/g, " ").trim();
+    return observeVaosFactoryRead(async () => {
+      const [
+        { tryVibpePriorityOperationalControl },
+        { tryVibpeOperationalControlCompletion },
+        { tryVibpeOperationalControlAudit },
+        { tryVibpeLiveSpecialistAnswer },
+        { tryGovernanceDataAnswer },
+        { answerGovernedOptimizerExecutionRequest },
+      ] = await Promise.all([
+        import("@/lib/vibpe-operational-control-priority"),
+        import("@/lib/vibpe-operational-control-completion"),
+        import("@/lib/vibpe-operational-control-audit"),
+        import("@/lib/vibpe-live-specialist-queries"),
+        import("@/lib/vibpe-governance-queries"),
+        import("@/lib/vibpe-optimizer-copilot"),
+      ]);
+      const checks: Array<[string, () => Promise<string | null | undefined>]> = [
+        ["priority_operational_control", () => tryVibpePriorityOperationalControl(sql, question)],
+        ["operational_control_completion", () => tryVibpeOperationalControlCompletion(sql, question)],
+        ["operational_control_audit", () => tryVibpeOperationalControlAudit(sql, question)],
+        ["live_specialist", () => tryVibpeLiveSpecialistAnswer(sql, question)],
+        ["governance_data", () => tryGovernanceDataAnswer(sql, rawQuestion)],
+        ["optimizer_copilot", () => answerGovernedOptimizerExecutionRequest(sql, question)],
+      ];
+      for (const [handler, run] of checks) {
+        const answer = await run();
+        if (answer) {
+          return {
+            handled: true,
+            readOnly: true,
+            advisoryOnly: true,
+            handler,
+            sourceAuthority: "queryVibpeGovernanceCopilot",
+            answer,
+          };
+        }
+      }
+      return {
+        handled: false,
+        readOnly: true,
+        advisoryOnly: true,
+        handler: null,
+        sourceAuthority: "queryVibpeGovernanceCopilot",
+        answer: null,
+        note: "No exact ViBPE governed-record specialist handler matched; zero inferred or fabricated output.",
+      };
+    });
   }
 
   throw new Error("READ_ACTION_NOT_COMMISSIONED");
@@ -690,6 +756,7 @@ export const Route = createFileRoute("/api/vaos/bridge")({
           readOnly: true,
           nonce,
           bodySha256,
+          vyndiCommitSha: await runtimeSourceCommitSha(),
           data,
         });
       },

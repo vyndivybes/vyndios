@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { observeVaosFactoryRead } from "../src/lib/vaos-factory-read-observation.ts";
+import { runtimeSourceCommitSha } from "../src/lib/observability/server.ts";
 import './vaos-procurement-canonical.test.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -25,6 +27,24 @@ test("VAOS read bridge exposes exactly the eight commissioned read actions", asy
   assert.equal(source.includes("replay_detected"), true);
   assert.equal(source.includes("body_hash_mismatch"), true);
   assert.equal(source.includes("readOnly: true"), true);
+});
+
+test("successful reads expose only the VYNDI runtime's full source commit", async (t) => {
+  const route = await readFile(join(root, "src/routes/api/vaos/bridge.ts"), "utf8");
+  const readResponse = route.slice(route.lastIndexOf('effectClass: "read"'));
+  assert.match(readResponse, /vyndiCommitSha: await runtimeSourceCommitSha\(\)/);
+  assert.equal(route.match(/vyndiCommitSha:/g)?.length, 1);
+
+  const sha = "66be4589773909d91ddb770da2e39574cb6740a9";
+  t.mock.property(process, "env", {
+    ...process.env, VYNDI_SOURCE_SHA: sha.toUpperCase(), GITHUB_SHA: "b".repeat(40),
+  });
+  assert.equal(await runtimeSourceCommitSha(), sha);
+  for (const value of [undefined, sha.slice(0, 12), "malformed", "a".repeat(64)]) {
+    if (value === undefined) delete process.env.VYNDI_SOURCE_SHA;
+    else process.env.VYNDI_SOURCE_SHA = value;
+    assert.equal(await runtimeSourceCommitSha(), null);
+  }
 });
 
 test("migration 0147 provides durable nonce replay protection", async () => {
@@ -94,4 +114,40 @@ test("signed PO observations retain cancelled-origin procurement drafts with exp
  assert.ok(block.includes("p.status IN ('draft','pending_approval','approved','issued','part_received')"));
  // Cancelled-origin drafts remain in auditable read data, not silently deleted/hidden.
  assert.equal(block.includes("WHERE j.status <> 'cancelled'"),false);
+});
+
+test("VYNDI timestamps factory reads before extraction, including empty reads", async () => {
+  const start = new Date("2026-10-15T02:00:00.000Z");
+  let current = start;
+  const observation = await observeVaosFactoryRead(async observedAt => {
+    assert.equal(observedAt, start.toISOString());
+    current = new Date("2026-10-15T02:10:00.000Z");
+    return { records: [], readOnly: true };
+  }, () => current);
+  assert.deepEqual(observation, {
+    records: [], readOnly: true, observedAt: start.toISOString(),
+    observedAtAuthority: "VYNDI_READ_STARTED_AT",
+  });
+  await assert.rejects(observeVaosFactoryRead(() => {
+    throw Error("source unavailable");
+  }, () => start), /source unavailable/);
+});
+
+test("factory routes attach observations while preserving receipt and VEDM authority boundaries", async () => {
+  const route = await readFile(join(root, "src/routes/api/vaos/bridge.ts"), "utf8");
+  for (const action of [
+    "PRODUCTION.OBSERVE_WIP", "MAINTENANCE.OBSERVE_ASSET",
+    "ENGINEERING.OBSERVE_CONFIGURATION", "KNOWLEDGE.OBSERVE_VEDM_GRAPH",
+  ]) {
+    const prefix = 'if (actionType === "' + action + '") {';
+    const body = route.split(prefix)[1]?.split('  if (actionType === ')[0];
+    assert.match(body, /return observeVaosFactoryRead\(/, action);
+  }
+  for (const action of ["INVENTORY.OBSERVE_STOCK", "PROCUREMENT.OBSERVE_SHORTAGE"]) {
+    const prefix = 'if (actionType === "' + action + '") {';
+    const body = route.split(prefix)[1]?.split('  if (actionType === ')[0];
+    assert.match(body, /createOntologyReadReceipt.*[\s\S]*?asOf:new Date\(snapshot\.extracted_at\)/, action);
+    assert.doesNotMatch(body, /observeVaosFactoryRead/);
+  }
+  assert.match(route, /projectVedmAuthorityGraphForVaos\(observedAt\.slice\(0,10\)\)/);
 });
