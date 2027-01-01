@@ -133,6 +133,16 @@ const COMMAND_FULL_VIEW_CSS = `
     padding-right: 0.35rem !important;
   }
 }
+
+[data-vyndi-density="compact"] table {
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+[data-vyndi-density="compact"] :where(th, td) {
+  padding-top: 0.35rem !important;
+  padding-bottom: 0.35rem !important;
+}
 `;
 
 function normalizeCommandPath(pathname: string) {
