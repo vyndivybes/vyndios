@@ -197,7 +197,7 @@ export function GuidedWorkPanel({ role }: { role: CommandRole | null }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] right-4 z-50 inline-flex min-h-12 items-center gap-2 rounded-full border border-accent/35 bg-bg/95 px-4 py-3 text-sm font-semibold text-fg shadow-2xl backdrop-blur-xl transition hover:border-accent hover:bg-surface sm:bottom-5 sm:right-5"
+        className="fixed bottom-[4.25rem] right-5 z-50 inline-flex min-h-10 items-center gap-2 rounded-full border border-accent/35 bg-bg/95 px-3.5 py-2 text-xs font-semibold text-fg shadow-xl backdrop-blur-xl transition hover:border-accent hover:bg-surface print:hidden"
         aria-label="Open VYNDI Guided Work"
       >
         <Compass className="size-4 text-accent" />

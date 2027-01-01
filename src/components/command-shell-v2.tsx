@@ -11,7 +11,7 @@ import {
   UsersRound,
   Wallet,
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BrandLockup, VayuMark } from "@/components/brand-lockup";
 import { GuidedWorkPanel } from "@/components/guided-work-panel";
 import { authEnabled, signOut } from "@/lib/auth/client";
@@ -132,9 +132,26 @@ const ERP_PAGE_SEARCH_ALIASES: Readonly<Record<string, string>> = {
 
 function CommandSearch({ role }: { role: CommandRole | null }) {
   const navigate = useNavigate();
+  const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const trimmed = query.trim();
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+        setOpen(true);
+      } else if (event.key === "Escape" && open) {
+        setOpen(false);
+        inputRef.current?.blur();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
 
   const pageResults = useMemo(() => {
     const needle = trimmed.toLowerCase();
@@ -173,6 +190,7 @@ function CommandSearch({ role }: { role: CommandRole | null }) {
           <span className="sr-only">Search VYNDI OS</span>
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
           <input
+            ref={inputRef}
             type="search"
             value={query}
             onChange={(event) => {
@@ -182,8 +200,11 @@ function CommandSearch({ role }: { role: CommandRole | null }) {
             onFocus={() => setOpen(true)}
             placeholder="Search orders, job cards, serials, POs, GRNs, suppliers, SKUs, quality, pages…"
             autoComplete="off"
-            className="control w-full py-1.5 pl-8 text-xs"
+            className="control w-full py-1.5 pl-8 pr-12 text-xs"
           />
+          <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-border bg-bg px-1.5 py-0.5 font-mono text-[10px] text-subtle sm:inline-block">
+            ⌘K
+          </kbd>
         </label>
 
         <button
@@ -429,6 +450,26 @@ export function CommandShell({ initialRole }: { initialRole: CommandRole }) {
   const [role, setRole] = useState<CommandRole | null>(initialRole);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [compact, setCompact] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("vyndi-ui-density") === "compact";
+    } catch {
+      return false;
+    }
+  });
+
+  function toggleDensity() {
+    setCompact((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("vyndi-ui-density", next ? "compact" : "comfortable");
+      } catch {
+        // Ignore storage restrictions.
+      }
+      return next;
+    });
+  }
 
   const viewer = role === "viewer";
 
@@ -453,7 +494,7 @@ export function CommandShell({ initialRole }: { initialRole: CommandRole }) {
   }
 
   return (
-    <div className="min-h-dvh bg-bg">
+    <div className="min-h-dvh bg-bg" data-vyndi-density={compact ? "compact" : "comfortable"}>
       <div className="mx-auto flex max-w-7xl">
         <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-border py-3 lg:flex">
           <div className="mx-2.5 mb-2.5 rounded-lg border border-border bg-surface/30 p-2.5">
@@ -462,7 +503,16 @@ export function CommandShell({ initialRole }: { initialRole: CommandRole }) {
           <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pr-1 [scrollbar-width:thin]">
             <WorkspaceNavigation role={role} />
           </nav>
-          <div className="px-2.5 pt-2">
+          <div className="space-y-1.5 px-2.5 pt-2">
+            <button
+              type="button"
+              onClick={toggleDensity}
+              aria-pressed={compact}
+              className="flex w-full items-center justify-between rounded-md border border-border/80 bg-surface/30 px-2.5 py-1.5 text-[11px] font-medium text-muted hover:bg-surface hover:text-fg"
+            >
+              <span>Table density</span>
+              <span className="font-semibold text-accent">{compact ? "Compact" : "Comfortable"}</span>
+            </button>
             <button
               type="button"
               onClick={logout}
