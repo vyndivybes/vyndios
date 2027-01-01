@@ -386,7 +386,7 @@ export function IbpeCopilot() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="fixed bottom-5 right-5 z-40 flex min-h-12 items-center gap-2 rounded-full border border-accent/35 bg-bg/95 px-4 py-3 text-sm font-semibold text-fg shadow-2xl backdrop-blur-xl transition hover:border-accent hover:bg-surface"
+        className="fixed bottom-4 right-5 z-40 flex min-h-10 items-center gap-2 rounded-full border border-accent/35 bg-bg/95 px-3.5 py-2 text-xs font-semibold text-fg shadow-xl backdrop-blur-xl transition hover:border-accent hover:bg-surface print:hidden"
         aria-label={`Open ${VIBPE_COPILOT_NAME}`}
       >
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/12 text-accent"><BrainCircuit className="size-4" /></span>
