@@ -15,10 +15,18 @@ import {buildFounderReading,interpretAnalyticsSelection,describeAnalyticsMetric}
 
 export const Route=createFileRoute('/command/analytics-studio')({
   loader:async()=>{
+    let lineageHold:string|null=null;
     const [lineage,report,plan,actuals,supply,groupState]=await Promise.all([
-      getOperatingLineage(),getAllErpSuiteReports(),getOperatingPlanState(),listMonthlyActuals(),getAnalyticsSupplySnapshot(),getGroupPortfolio(),
+      getOperatingLineage().catch((error:unknown)=>{
+        if(error instanceof Error && error.message.startsWith('VYNDI_INVENTORY_VENTURE_SCOPE_HOLD:')){
+          lineageHold=error.message;
+          return [];
+        }
+        throw error;
+      }),
+      getAllErpSuiteReports(),getOperatingPlanState(),listMonthlyActuals(),getAnalyticsSupplySnapshot(),getGroupPortfolio(),
     ]);
-    return {lineage,report,approvedPlan:plan.approved,actuals,supply,groupState};
+    return {lineage,lineageHold,report,approvedPlan:plan.approved,actuals,supply,groupState};
   },
   component:AnalyticsStudio,
 });
@@ -96,7 +104,7 @@ function csv(rows:AnalyticsDatum[],metric:string){
  const a=document.createElement('a');a.href=url;a.download='vyndi-analytics-sourced.csv';a.click();URL.revokeObjectURL(url);
 }
 function AnalyticsStudio(){
- const {lineage,report,approvedPlan,actuals,supply,groupState}=Route.useLoaderData();
+ const {lineage,lineageHold,report,approvedPlan,actuals,supply,groupState}=Route.useLoaderData();
  const router=useRouter();
  const [scope,setScope]=useState<'vyndi'|'group'>('vyndi');
  const [dataset,setDataset]=useState('flow');
@@ -162,6 +170,7 @@ function AnalyticsStudio(){
  const totalFeeds=Object.keys(supply.coverage).length;
  const showKanban=visual==='kanban';
  return <div className="min-w-0 space-y-5 pb-12">
+   {lineageHold ? <section role="status" className="rounded-2xl border border-warn/40 bg-warn/10 p-4 text-sm text-fg"><p className="font-semibold text-warn">Inventory-linked operating lineage HOLD · VYNDI_INVENTORY_VENTURE_SCOPE_HOLD</p><p className="mt-1 text-xs text-muted">{lineageHold}</p></section> : null}
    <section className="relative overflow-hidden rounded-3xl border border-border bg-gradient-to-br from-surface via-surface to-accent/10 p-5 shadow-md sm:p-7">
      <div className="absolute -right-20 -top-24 size-72 rounded-full bg-accent/10 blur-3xl" aria-hidden="true"/>
      <div className="relative flex flex-wrap items-start justify-between gap-4">
