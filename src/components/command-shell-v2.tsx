@@ -167,11 +167,11 @@ function CommandSearch({ role }: { role: CommandRole | null }) {
   }
 
   return (
-    <section className="relative z-20 mb-4 rounded-xl border border-border bg-surface/45 p-3" aria-label="Global Command search">
-      <form onSubmit={submitSearch} className="flex flex-col gap-2 sm:flex-row">
+    <section className="relative z-20 mb-2.5 rounded-lg border border-border/80 bg-surface/35 px-2.5 py-1.5" aria-label="Global Command search">
+      <form onSubmit={submitSearch} className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
         <label className="relative min-w-0 flex-1">
           <span className="sr-only">Search VYNDI OS</span>
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted" />
           <input
             type="search"
             value={query}
@@ -182,14 +182,14 @@ function CommandSearch({ role }: { role: CommandRole | null }) {
             onFocus={() => setOpen(true)}
             placeholder="Search orders, job cards, serials, POs, GRNs, suppliers, SKUs, quality, pages…"
             autoComplete="off"
-            className="control w-full pl-9"
+            className="control w-full py-1.5 pl-8 text-xs"
           />
         </label>
 
         <button
           type="submit"
           disabled={trimmed.length < 2}
-          className="rounded-md border border-accent/35 bg-accent/10 px-4 py-2 text-xs font-semibold text-accent hover:bg-accent/15 disabled:cursor-default disabled:opacity-40"
+          className="rounded-md border border-accent/35 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/15 disabled:cursor-default disabled:opacity-40"
         >
           Search records
         </button>
@@ -197,13 +197,13 @@ function CommandSearch({ role }: { role: CommandRole | null }) {
           type="button"
           onClick={clearSearch}
           disabled={!trimmed}
-          className="rounded-md border border-border px-3 py-2 text-xs font-semibold text-muted hover:bg-bg hover:text-fg disabled:cursor-default disabled:opacity-40"
+          className="rounded-md border border-border px-2.5 py-1.5 text-xs font-semibold text-muted hover:bg-bg hover:text-fg disabled:cursor-default disabled:opacity-40"
         >
           Clear
         </button>
       </form>
 
-      <p className="mt-2 text-[10px] text-subtle">
+      <p className="sr-only">
         Press Enter to search records you can access. Choose a matching page to open it directly.
       </p>
 
@@ -455,30 +455,30 @@ export function CommandShell({ initialRole }: { initialRole: CommandRole }) {
   return (
     <div className="min-h-dvh bg-bg">
       <div className="mx-auto flex max-w-7xl">
-        <aside className="sticky top-0 hidden h-dvh w-72 shrink-0 flex-col border-r border-border py-6 lg:flex">
-          <div className="mx-3 mb-4 rounded-xl border border-border bg-surface/30 p-3">
+        <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-border py-3 lg:flex">
+          <div className="mx-2.5 mb-2.5 rounded-lg border border-border bg-surface/30 p-2.5">
             <BrandLockup compact />
           </div>
-          <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pr-1 [scrollbar-width:thin]">
+          <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pr-1 [scrollbar-width:thin]">
             <WorkspaceNavigation role={role} />
           </nav>
-          <div className="px-3 pt-3">
+          <div className="px-2.5 pt-2">
             <button
               type="button"
               onClick={logout}
               disabled={loggingOut}
-              className="flex w-full items-center gap-2 rounded-md border border-border px-3 py-2 text-sm text-muted hover:bg-surface hover:text-fg disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted hover:bg-surface hover:text-fg disabled:opacity-50"
             >
-              <LogOut className="size-4" />
+              <LogOut className="size-3.5" />
               {loggingOut ? "Logging out…" : `Log out${viewer ? " · User" : role === "admin" ? " · Admin" : ""}`}
             </button>
-            {logoutError ? <p className="mt-2 text-xs leading-5 text-danger">{logoutError}</p> : null}
+            {logoutError ? <p className="mt-1.5 text-xs leading-5 text-danger">{logoutError}</p> : null}
           </div>
         </aside>
 
         <div className="min-w-0 flex-1">
           <MobileNavigation role={role} logout={logout} loggingOut={loggingOut} logoutError={logoutError} />
-          <div className="px-4 py-5 sm:px-6 sm:py-7 lg:px-8 lg:py-8">
+          <div className="px-3 py-3 sm:px-4 sm:py-3.5 lg:px-5 lg:py-4">
             <CommandSearch role={role} />
             <WorkspaceTabs role={role} routes={PLAN_SALES_TABS} label="Plan and Commercial workspace" />
             <WorkspaceTabs role={role} routes={ENGINEERING_TABS} label="Product and Engineering workspace" />
