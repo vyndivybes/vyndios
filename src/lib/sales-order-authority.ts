@@ -6,6 +6,7 @@ import { getBusinessWriteReadiness, requireBusinessActor } from "@/lib/business-
 import type { SalesOrder } from "@/lib/finance/sales-engine";
 import { MODELS } from "@/lib/data/models";
 import { validateConfiguration, validateFrameSize, type ProductConfiguration } from "@/lib/product-configuration";
+import { emitVaosOperationalEvent } from "@/lib/vaos-event-webhook";
 
 const statusSchema = z.enum(["lead", "confirmed", "delivered", "cancelled"]);
 const channelSchema = z.enum(["direct", "dealer", "online"]);
@@ -176,6 +177,12 @@ export const saveSalesOrder = createServerFn({ method: "POST" })
     if (!persisted || Number(persisted.revision) !== Number(row.revision) || !revisionReceipt) {
       throw new Error("Sales-order persistence verification failed; no committed order receipt was found.");
     }
+
+    void emitVaosOperationalEvent({
+      eventType: "SALES_ORDER_SAVED",
+      entityId: row.sales_order_id,
+      revision: Number(row.revision),
+    });
 
     return {
       id: row.sales_order_id,
