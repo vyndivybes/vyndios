@@ -25,6 +25,9 @@ import {
   type ProductTier,
 } from "@/lib/product-configuration";
 import { syncProductionJobCard } from "@/lib/production-job-card";
+import { getOperatingLineage, type OperatingLineageRow } from "@/lib/operating-lineage";
+import { computeOrderReadinessLights, type ReadinessTone } from "@/lib/order-readiness-lights";
+import { openObjectLineageDrawer } from "@/components/object-lineage-drawer";
 import { getSalesOrderWriteReadiness, listSalesOrders, saveSalesOrder } from "@/lib/sales-order-authority";
 import { useVeloxis } from "@/lib/store";
 
@@ -57,6 +60,8 @@ function Commercial() {
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [actuals, setActuals] = useState<Record<number, { units?: number | null; revenue?: number | null }>>({});
   const [writeReadiness, setWriteReadiness] = useState<WriteReadiness | null>(null);
+  const [lineageByOrder, setLineageByOrder] = useState<Record<string, OperatingLineageRow>>({});
+  const [inventoryHold, setInventoryHold] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState({
@@ -69,10 +74,17 @@ function Commercial() {
   });
 
   async function refresh() {
-    const [orderRows, actualRows, readiness] = await Promise.all([
+    let nextInventoryHold = false;
+    const [orderRows, actualRows, readiness, lineageRows] = await Promise.all([
       listSalesOrders(),
       listMonthlyActuals(),
       getSalesOrderWriteReadiness(),
+      getOperatingLineage().catch((error: unknown) => {
+        if (error instanceof Error && error.message.includes("VYNDI_INVENTORY_VENTURE_SCOPE_HOLD")) {
+          nextInventoryHold = true;
+        }
+        return [] as OperatingLineageRow[];
+      }),
     ]);
     const safeOrderRows = requireArrayResponse<SalesOrder>(
       orderRows,
@@ -89,6 +101,12 @@ function Commercial() {
     setOrders(safeOrderRows);
     setOrderEdits(Object.fromEntries(safeOrderRows.map((order) => [order.id, { ...order, configuration: { ...(order.configuration ?? {}) } }])));
     setWriteReadiness(safeReadiness);
+    setInventoryHold(nextInventoryHold);
+    const map: Record<string, OperatingLineageRow> = {};
+    for (const row of lineageRows) {
+      map[row.salesOrderId] = row;
+    }
+    setLineageByOrder(map);
     const compact: Record<number, { units?: number | null; revenue?: number | null }> = {};
     Object.entries(safeActualRows).forEach(([month, value]) => {
       compact[Number(month)] = { units: value.units, revenue: value.revenue };
@@ -316,12 +334,37 @@ function Commercial() {
                   const edit = orderEdits[order.id] ?? order;
                   const editVariant = MODELS.find((entry) => entry.id === edit.variantId) ?? initialVariant;
                   const changed = JSON.stringify(edit) !== JSON.stringify(order);
+                  const lights = computeOrderReadinessLights(order, lineageByOrder[order.id] ?? null, { inventoryHold });
+                  const toneClass = (tone: ReadinessTone) =>
+                    tone === "ok"
+                      ? "border-ok/40 bg-ok/10 text-ok"
+                      : tone === "warn"
+                        ? "border-warn/40 bg-warn/10 text-warn"
+                        : tone === "danger"
+                          ? "border-danger/40 bg-danger/10 text-danger"
+                          : "border-border bg-bg text-subtle";
                   return (
                     <Fragment key={order.id}>
                     <tr data-record-row className="border-t border-border align-middle">
-                      <td data-label="Order" className="px-3 py-2 font-mono text-xs text-subtle" title={order.id}>{order.id.length > 18 ? `${order.id.slice(0, 11)}…${order.id.slice(-6)}` : order.id}</td>
+                      <td data-label="Order" className="px-3 py-2 font-mono text-xs text-subtle" title={order.id}>
+                        <button
+                          type="button"
+                          onClick={() => openObjectLineageDrawer({ id: order.id, type: "commercial_order", label: order.variantName ?? order.id })}
+                          className="text-left font-mono text-xs text-accent hover:underline"
+                          title={`Inspect 360° lineage for ${order.id}`}
+                        >
+                          {order.id.length > 18 ? `${order.id.slice(0, 11)}…${order.id.slice(-6)}` : order.id}
+                        </button>
+                      </td>
                       <td data-label="Model / variant" className="px-3 py-2 font-semibold text-fg">{order.variantName ?? order.variantId ?? order.product}</td>
-                      <td data-label="Status" className="px-3 py-2"><span className="text-xs font-bold uppercase text-accent">{order.status}</span></td>
+                      <td data-label="Status" className="px-3 py-2">
+                        <span className="block text-xs font-bold uppercase text-accent">{order.status}</span>
+                        <div className="mt-1 flex flex-wrap gap-1" aria-label="Order readiness lights">
+                          <span title={lights.bomStock.title} className={`rounded border px-1 py-0.5 text-[9px] font-semibold leading-none ${toneClass(lights.bomStock.tone)}`}>{lights.bomStock.label}</span>
+                          <span title={lights.build.title} className={`rounded border px-1 py-0.5 text-[9px] font-semibold leading-none ${toneClass(lights.build.tone)}`}>{lights.build.label}</span>
+                          <span title={lights.payment.title} className={`rounded border px-1 py-0.5 text-[9px] font-semibold leading-none ${toneClass(lights.payment.tone)}`}>{lights.payment.label}</span>
+                        </div>
+                      </td>
                       <td data-label="Family" className="px-3 py-2 text-muted">{order.modelTier ? modelFamily(order.modelTier) : "—"}</td>
                       <td data-label="Config" className="px-3 py-2 text-muted">Size {order.configuration?.frameSize || "unspecified"} · {CONFIGURATION_CATEGORIES.filter(({ key }) => order.configuration?.[key]).length} components</td>
                       <td data-label="Value" className="px-3 py-2 font-semibold text-fg tabular-nums">{lakh(order.units * order.aspLakh)}</td>

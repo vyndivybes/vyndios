@@ -2,6 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Kpi, Panel } from "@/components/kpi";
+import { openObjectLineageDrawer } from "@/components/object-lineage-drawer";
 import { MANUFACTURING_CONTROLS, MANUFACTURING_GATES } from "@/lib/data/manufacturing-control";
 import { buildAccountingModel } from "@/lib/finance/accounting";
 import { buildModelWithInputs, type ScenarioId } from "@/lib/finance/model";
@@ -442,6 +443,16 @@ function ProductionWorkspace() {
                       <Metric label="Frame size" value={String((card.configuration as { frameSize?: string } | null)?.frameSize || "Unspecified")} />
                       <Metric label="BOM" value={card.bom_revision ?? "—"} />
                       <Metric label="Material state" value={shortageCount ? `${shortageCount} shortage line(s)` : "Ready"} />
+                      <div className="sm:col-span-2 lg:col-span-5">
+                        <button
+                          type="button"
+                          onClick={() => openObjectLineageDrawer({ id: card.id, type: "job_card", label: card.batch_code ?? card.id })}
+                          className="font-mono text-[11px] font-semibold text-accent hover:underline"
+                          title={`Inspect 360° lineage for ${card.id}`}
+                        >
+                          360° lineage · {card.id}{card.batch_code ? ` (${card.batch_code})` : ""}
+                        </button>
+                      </div>
                     </div>
                     <div className="min-w-56 rounded-lg border border-border bg-bg p-3">
                       {releaseState.isDemo ? <><p className="text-xs font-semibold text-warn">{releaseState.label}</p><p className="mt-2 text-xs text-muted">Stored status: {releaseState.storedStatus} · historical fields retained</p><Link to="/command/engineering" className="mt-2 inline-block text-xs text-accent underline">Review engineering authority</Link></> : approved ? (
