@@ -25,6 +25,7 @@ import {
   saveMasterInventoryEntry,
   type MasterInventoryItemRecord,
 } from "@/lib/master-inventory";
+import { getInventoryVentureScopeDiagnostics } from "@/lib/inventory-venture-diagnostics";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/command/inventory")({
@@ -132,12 +133,20 @@ function ledgerLabel(id: MasterInventoryLedgerId) {
 
 type InventoryReadback = { items: MasterInventoryItemRecord[]; role: ReturnType<typeof Route.useLoaderData>["role"] };
 
+type VentureDiagnosticsResult = Awaited<ReturnType<typeof getInventoryVentureScopeDiagnostics>>;
+
 function MasterInventory() {
   const { role } = Route.useLoaderData();
   const loadedAt = Route.useMatch({ select: (match) => match.updatedAt });
   const [state, setState] = useState<
     { status: "loading" } | { status: "error"; error: string } | { status: "ready"; items: MasterInventoryItemRecord[] }
   >({ status: "loading" });
+  const [diagState, setDiagState] = useState<
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "error"; error: string }
+    | { status: "ready"; data: VentureDiagnosticsResult }
+  >({ status: "idle" });
   useEffect(() => {
     let active = true;
     setState({ status: "loading" });
@@ -146,6 +155,18 @@ function MasterInventory() {
       .catch((error) => { if (active) setState({ status: "error", error: error instanceof Error ? error.message : "Canonical Inventory unavailable" }); });
     return () => { active = false; };
   }, [loadedAt]);
+  async function loadDiagnostics() {
+    setDiagState({ status: "loading" });
+    try {
+      const data = await getInventoryVentureScopeDiagnostics();
+      setDiagState({ status: "ready", data });
+    } catch (error) {
+      setDiagState({
+        status: "error",
+        error: error instanceof Error ? error.message : "Venture-scope diagnostics unavailable.",
+      });
+    }
+  }
   async function refreshItems() {
     try {
       const items = await getMasterInventoryItems();
@@ -155,10 +176,84 @@ function MasterInventory() {
       throw error;
     }
   }
+  const isScopeHold = state.status === "error" && state.error.includes("VYNDI_INVENTORY_VENTURE_SCOPE_HOLD");
   if (state.status !== "ready") return (
     <section data-route-readiness={state.status} role={state.status === "error" ? "alert" : "status"} className="space-y-3">
       <h1 className="font-display text-4xl">Master Inventory</h1>
       <p className="text-sm text-muted">{state.status === "error" ? state.error : "Loading canonical stock, ledger and demand coverage…"}</p>
+      {isScopeHold ? (
+        <div className="mt-4 rounded-xl border border-warn/35 bg-warn/5 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-warn">Read-only reconciliation diagnostics</p>
+              <p className="mt-1 text-xs text-muted">Inspect live venture attribution, SKU collisions, unpaired cost rows, and lineage gaps without overriding the stock HOLD.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadDiagnostics()}
+              disabled={diagState.status === "loading"}
+              className="rounded-md border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent hover:bg-accent/15 disabled:opacity-50"
+            >
+              {diagState.status === "loading" ? "Loading diagnostics…" : "Inspect venture-scope reconciliation diagnostics"}
+            </button>
+          </div>
+          {diagState.status === "error" ? (
+            <p className="text-xs text-danger">{diagState.error}</p>
+          ) : null}
+          {diagState.status === "ready" ? (
+            <div className="space-y-3 border-t border-border/70 pt-3">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Distinct ventures</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">{diagState.data.ventureCount}</p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Unscoped (NULL) ventures</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-warn">{diagState.data.unscopedVentureCount}</p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Overlapping SKU/unit groups</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-danger">{diagState.data.diagnostics.inventory.overlappingKeyGroups}</p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Unpaired qty/cost rows</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-warn">{diagState.data.diagnostics.inventory.unpairedCount}</p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Negative stock rows</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-danger">{diagState.data.diagnostics.inventory.negativeCount}</p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Broken reservation lineage</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {diagState.data.diagnostics.lineage.reservationsWithBrokenLineage} / {diagState.data.diagnostics.lineage.reservationsTotal}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Broken PO lineage</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {diagState.data.diagnostics.lineage.purchaseOrdersWithBrokenLineage} / {diagState.data.diagnostics.lineage.purchaseOrdersTotal}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-border bg-bg/70 p-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-subtle">Jobs without venture</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums text-fg">
+                    {diagState.data.diagnostics.lineage.jobCardsWithoutTravellerVenture} / {diagState.data.diagnostics.lineage.jobCardsTotal}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-subtle">
+                  Read-only diagnostic only — does not override <code>VYNDI_INVENTORY_VENTURE_SCOPE_HOLD</code> or authorize physical stock/ATP actions.
+                </p>
+                <Link to="/command/inventory-control-audit" className="font-semibold text-accent hover:underline">
+                  Open MSL &amp; FIFO Control Audit →
+                </Link>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
   return <section data-route-readiness="ready"><MasterInventoryReady data={{ items: state.items, role }} onReload={refreshItems} /></section>;
