@@ -22,6 +22,11 @@ const LazyTraceabilityDocumentCentre = lazy(async () => {
   return { default: module.TraceabilityDocumentCentreV2 };
 });
 
+const LazyObjectLineageDrawer = lazy(async () => {
+  const module = await import("@/components/object-lineage-drawer");
+  return { default: module.ObjectLineageDrawer };
+});
+
 const LazyUniversalScanCentre = lazy(async () => {
   const module = await import("@/components/universal-scan-centre");
   return { default: module.UniversalScanCentre };
@@ -201,6 +206,7 @@ function DeferredCommandTools() {
       {CONTROLLED_DOCUMENT_ROUTES.has(routePath) ? <LazyControlledDocumentToolbar /> : null}
       <LazyUniversalScanCentre />
       <LazyTraceabilityDocumentCentre />
+      <LazyObjectLineageDrawer />
       <LazyIbpeCopilot />
     </Suspense>
   );

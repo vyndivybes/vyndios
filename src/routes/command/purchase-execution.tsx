@@ -2,6 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowRight, FileCheck2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Kpi, Panel } from "@/components/kpi";
+import { openObjectLineageDrawer } from "@/components/object-lineage-drawer";
 import { PurchaseHistoryLedger } from "@/components/purchase-history-ledger";
 import { createPurchaseOrder, getPurchaseExecutionData, saveSupplier, transitionPurchaseOrder } from "@/lib/procure-to-pay-authority";
 import { submitDraftPurchaseOrder } from "@/lib/purchase-draft-authority";
@@ -94,7 +95,16 @@ function PurchaseExecution(){
                   <th className="px-3 py-2">PO</th><th className="px-3 py-2">SKU</th><th className="px-3 py-2">Req.</th><th className="px-3 py-2">Ordered / open</th><th className="px-3 py-2">Value</th><th className="px-3 py-2">Expected</th><th className="px-3 py-2">Source</th><th className="px-3 py-2">Status</th><th className="px-3 py-2 text-right">Control</th>
                 </tr></thead>
                 <tbody>{rows.map((row)=>{const status=rowText(row,"status"),id=rowText(row,"id");return <tr key={id} className="border-t border-border/70 align-top">
-                  <td className="px-3 py-3 font-mono font-semibold text-fg">{id}</td>
+                  <td className="px-3 py-3 font-mono font-semibold text-fg">
+                    <button
+                      type="button"
+                      onClick={() => openObjectLineageDrawer({ id, type: "purchase_order", label: rowText(row, "sku") })}
+                      className="text-left font-mono text-accent hover:underline"
+                      title={`Inspect 360° lineage for ${id}`}
+                    >
+                      {id}
+                    </button>
+                  </td>
                   <td className="px-3 py-3 text-fg">{rowText(row,"sku")}</td>
                   <td className="px-3 py-3 text-muted">M{rowNumber(row,"requirement_month")}</td>
                   <td className="px-3 py-3 text-muted">{rowNumber(row,"quantity")} / {rowNumber(row,"quantity_open")}</td>
